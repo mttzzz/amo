@@ -10,7 +10,7 @@ import { mapOf } from './shapes.ts'
    gone, and one text for «no right» and «gone already». So the cards are looked for before and after. */
 
 export type Binned = 'leads' | 'contacts' | 'companies'
-export type Removable = Binned | 'tasks' | 'notes' | 'catalog_elements' | 'catalogs' | 'tags'
+export type Removable = Binned | 'tasks' | 'notes' | 'catalog_elements' | 'catalogs' | 'tags' | 'customers'
 
 /* 300 deals take four seconds, and after twenty amo's gateway gives up in the middle. */
 const AT_ONCE = 100
@@ -55,8 +55,17 @@ export function createRemove(transport: Transport): (what: Removable, ids: reado
     /* `contacts` would delete a company with this id as well, and `companies` a contact. */
     const there = await present(list, what, ids)
     if (there.length === 0) return []
-    await transport.send(remove, { form: { 'ID[]': there } })
-    return present(list, what, there)
+    let lost: unknown
+    try {
+      await transport.send(remove, { form: { 'ID[]': there } })
+    } catch (error) {
+      if (!isAmoError(error, 'unknown_outcome')) throw error
+      lost = error
+    }
+    /* amo may answer 500 and delete all the same: seen with a contact of a removed buyer while buyers are off. */
+    const left = await present(list, what, there)
+    if (lost && left.length > 0) throw lost
+    return left
   }
 
   async function note(id: number): Promise<number[]> {
@@ -71,7 +80,8 @@ export function createRemove(transport: Transport): (what: Removable, ids: reado
     }
   }
 
-  async function ofLists(section: 'catalogs' | 'catalog_elements', ids: number[], form: Parts['form']) {
+  /* Lists, their elements and buyers are removed by one kind of address and answer. */
+  async function ofLists(section: 'catalogs' | 'catalog_elements' | 'customers', ids: number[], form: Parts['form']) {
     const operation = `POST /ajax/v1/${section}/set/`
     const shape = z.object({ response: z.object({ [section]: z.object({ delete: z.looseObject({}) }) }) })
     const answer = await transport.send(operation, { form })
@@ -99,6 +109,8 @@ export function createRemove(transport: Transport): (what: Removable, ids: reado
         return keptOf(ids, 1, (one) => ofLists(what, one, { 'request[catalogs][delete]': one }))
       case 'catalog_elements':
         return keptOf(ids, AT_ONCE, (some) => ofLists(what, some, { 'request[catalog_elements][delete][]': some }))
+      case 'customers':
+        return keptOf(ids, AT_ONCE, (some) => ofLists(what, some, { 'request[customers][delete][]': some }))
       case 'tags':
         return keptOf(ids, AT_ONCE, tags)
       default:

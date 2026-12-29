@@ -4,7 +4,7 @@ import { faultsOf } from './answers.ts'
 import type { FieldEncoder } from './directory.ts'
 import { AmoError, type Fault } from './errors.ts'
 import type { FieldInputs, WriteOptions } from './fields.ts'
-import type { EntityType } from './shapes.ts'
+import type { FieldsOf } from './shapes.ts'
 import { keepable } from './text.ts'
 
 /* WHAT IS WRITTEN. amo swallows a key it does not know in silence, so the keys are ours to check. */
@@ -33,6 +33,8 @@ const lead = {
   loss_reason_id: id.optional(),
 }
 const contact = { ...common, first_name: z.string().min(1).optional(), last_name: z.string().min(1).optional() }
+/* amo takes one part of a person's name for the whole of it and empties the other (docs/facts.md): a change names both. */
+const namePart = z.string().min(1).nullable().optional()
 const newTags = { tags: z.array(tag).readonly().optional() }
 const changedTags = {
   /** The other tags stay. A comma does not divide tags. */
@@ -52,7 +54,7 @@ export const linkedLeadInput = z.strictObject({
 export const contactInput = z.strictObject({ ...contact, ...newTags })
 export const companyInput = z.strictObject({ ...common, ...newTags })
 export const leadChange = z.strictObject({ ...lead, ...changedTags })
-export const contactChange = z.strictObject({ ...contact, ...changedTags })
+export const contactChange = z.strictObject({ ...contact, first_name: namePart, last_name: namePart, ...changedTags })
 export const companyChange = z.strictObject({ ...common, ...changedTags })
 
 export type LeadInput = z.input<typeof leadInput>
@@ -64,7 +66,7 @@ export type ContactChange = z.input<typeof contactChange>
 export type CompanyChange = z.input<typeof companyChange>
 
 /* In characters. A longer name amo cuts in silence, a longer text it refuses. */
-const NAME_LIMIT = 255
+export const NAME_LIMIT = 255
 export const NOTE_LIMIT = 20_000
 export const TASK_LIMIT = 4000
 
@@ -100,6 +102,11 @@ export class Draft {
     return parsed.data
   }
 
+  /** A fault that no shape tells of. */
+  fault(path: string, code: string): void {
+    this.#faults.push({ path, code })
+  }
+
   /** A text of limited length; one of nothing but emoji is empty to amo. */
   text(given: string, max: number, path: string): string {
     const value = keepable(given)
@@ -109,10 +116,15 @@ export class Draft {
     return value.slice(0, max)
   }
 
-  /** A deal, contact or company in amo's words. */
+  /** Tags of a card in amo's words; a long name amo would cut in silence. */
+  tags(names: readonly string[], path: string): { name: string }[] {
+    return tagNames(names).map(({ name }) => ({ name: this.text(name, NAME_LIMIT, path) }))
+  }
+
+  /** A deal, contact, company or buyer in amo's words. */
   async entity(
     directory: FieldEncoder,
-    entity: EntityType,
+    entity: FieldsOf,
     input: Names & { fields?: FieldInputs; tags?: readonly string[] } = {},
     at = '',
     links: Body = {},
@@ -124,7 +136,7 @@ export class Draft {
       .map(([key, value = '']) => [key, this.text(value, NAME_LIMIT, at + key)])
     const { encoded, problems } = await directory.encode(entity, fields, this.#options)
     this.#add(at, problems)
-    const embedded = { ...links, ...(tags && { tags: tagNames(tags) }) }
+    const embedded = { ...links, ...(tags && { tags: this.tags(tags, `${at}tags`) }) }
     return {
       ...plain,
       ...Object.fromEntries(names),

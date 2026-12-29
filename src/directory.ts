@@ -4,12 +4,13 @@ import { readAll, readBody, readList } from './answers.ts'
 import { AmoError, isAmoError } from './errors.ts'
 import { type EncodedFields, encodeFields, type FieldInputs, findField, type WriteOptions } from './fields.ts'
 import { everyOf } from './pages.ts'
+import { checkId } from './requests.ts'
 import {
   type Account,
   accountShape,
-  type EntityType,
   type Field,
   fieldShape,
+  type FieldsOf,
   type Lead,
   type Person,
   personShape,
@@ -17,7 +18,8 @@ import {
   pipelineShape,
   type Stage,
 } from './shapes.ts'
-import { type Transport, withDeadline } from './transport.ts'
+import { limited, orGiveUp } from './time.ts'
+import type { Parts, Transport } from './transport.ts'
 
 /* FIELDS, STAGES, PEOPLE, THE ACCOUNT ITSELF. amo tells nobody that they have changed, so nothing is copied: it is asked when
    needed and remembered for minutes. What is not in the memory is asked for once more, and when amo is silent the last known
@@ -41,11 +43,15 @@ export interface Checked {
   problems: EncodedFields['problems']
 }
 
+/** The parts of the memory. `fields` is every list of custom fields. */
+export type Remembered = 'account' | 'fields' | 'pipelines' | 'people'
+
 export interface Directory {
   account: () => Promise<Account>
-  fields: (entity: EntityType) => Promise<readonly Field[]>
+  /** Of deals, contacts, companies, buyers (`customers`, `segments`) or a list (`{ catalog: id }`). */
+  fields: (of: FieldsOf) => Promise<readonly Field[]>
   /** By its id or code; `null`: there is none, amo has just been asked. */
-  field: (entity: EntityType, idOrCode: number | string) => Promise<Field | null>
+  field: (of: FieldsOf, idOrCode: number | string) => Promise<Field | null>
   pipelines: () => Promise<readonly Pipeline[]>
   /** Both ids are needed: stages 142 and 143 stand in every pipeline. */
   stage: (pipelineId: number, statusId: number) => Promise<Stage | null>
@@ -56,11 +62,17 @@ export interface Directory {
   /** All of them, also the switched-off ones. Slow: some 28 seconds for 340 people. */
   people: () => Promise<readonly Person[]>
   /** Sorts values before a write, for whom a wrong option must cost the field and not the request. */
-  check: (entity: EntityType, inputs: FieldInputs, options?: WriteOptions) => Promise<Checked>
+  check: (of: FieldsOf, inputs: FieldInputs, options?: WriteOptions) => Promise<Checked>
+  /**
+   * A write of ours has made this old: the next look asks amo, and the old answer serves only while amo is silent. The
+   * library's own writes do it themselves; say it after a write made another way (`call`, `transport`). Nothing named:
+   * all of it. `of` narrows `fields` to one kind.
+   */
+  forget: (what?: Remembered, of?: FieldsOf) => Promise<void>
 }
 
 export interface FieldEncoder {
-  encode: (entity: EntityType, inputs: FieldInputs, options?: WriteOptions) => Promise<EncodedFields>
+  encode: (of: FieldsOf, inputs: FieldInputs, options?: WriteOptions) => Promise<EncodedFields>
 }
 
 const FRESH_MS = 10 * 60_000
@@ -81,26 +93,13 @@ export function createMemoryCache(): Cache {
   }
 }
 
-/** The answer, or the caller's own reason when his deadline comes first. The question itself goes on for the others. */
-async function orGiveUp<T>(asking: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return asking
-  const { promise, reject } = Promise.withResolvers<never>()
-  const giveUp = (): void => reject(signal.reason)
-  signal.addEventListener('abort', giveUp, { once: true })
-  try {
-    return await Promise.race([asking, promise])
-  } finally {
-    signal.removeEventListener('abort', giveUp)
-  }
-}
-
 interface Look<T> {
   /** Does the remembered answer know what is being looked for? */
   holds?: (value: T) => boolean
   signal?: AbortSignal
 }
 
-type Dictionary<T> = (look?: Look<T>) => Promise<T>
+type Dictionary<T> = ((look?: Look<T>) => Promise<T>) & { forget: () => Promise<void> }
 
 function remembered<T>(
   cache: Cache,
@@ -111,6 +110,9 @@ function remembered<T>(
 ): Dictionary<T> {
   let asking: Promise<T> | undefined
   let last: { at: number; value: T } | undefined
+  /* How many writes have gone by, and whether the answer at hand was asked before the last of them. */
+  let writes = 0
+  let isOutdated = false
 
   async function recall(): Promise<typeof last> {
     const entry = await cache.get(key)
@@ -125,7 +127,11 @@ function remembered<T>(
   async function askAnew(): Promise<T> {
     /* The moment of the question: an answer that was long on its way must not pass for a newer one. */
     const at = Date.now()
+    const asked = writes
     const value = await ask()
+    /* Asked before a write: it goes to who has asked, and is not kept. */
+    if (asked !== writes) return value
+    isOutdated = false
     try {
       await cache.set(key, { at, value })
     } catch {
@@ -134,47 +140,86 @@ function remembered<T>(
     return value
   }
 
-  return async ({ holds = () => true, signal } = {}) => {
+  async function look({ holds = () => true, signal }: Look<T> = {}): Promise<T> {
     const known = await recall()
-    const age = known ? Math.abs(Date.now() - known.at) : Number.POSITIVE_INFINITY
+    const passed = known ? Math.abs(Date.now() - known.at) : Number.POSITIVE_INFINITY
+    const age = isOutdated ? Math.max(passed, FRESH_MS) : passed
     const serves = known !== undefined && age < SERVES_MS && holds(known.value)
     if (known && age < FRESH_MS && (age < BELIEVED_MS || serves)) return known.value
+    const patience = serves ? limited(patienceMs, signal) : undefined
     try {
       signal?.throwIfAborted()
-      asking ??= askAnew().finally(() => {
-        asking = undefined
-      })
-      return await orGiveUp(asking, serves ? withDeadline(patienceMs, signal) : signal)
+      if (!asking) {
+        const mine: Promise<T> = askAnew().finally(() => {
+          if (asking === mine) asking = undefined
+        })
+        asking = mine
+      }
+      return await orGiveUp(asking, patience?.signal ?? signal)
     } catch (error) {
       /* Silence, or the caller's deadline. A refusal does not hide behind an old answer. */
       const isSilence = !isAmoError(error) || isAmoError(error, 'unavailable', 'limited')
       if (serves && isSilence) return known.value
       throw error
+    } finally {
+      patience?.release()
     }
   }
+
+  async function forget(): Promise<void> {
+    writes += 1
+    isOutdated = true
+    /* Who asks from now on does not join an older question. */
+    asking = undefined
+    try {
+      const entry = await cache.get(key)
+      /* Those who share the cache ask too; the answer itself stays for when amo is silent. */
+      if (entry) await cache.set(key, { at: Math.min(entry.at, Date.now() - FRESH_MS), value: entry.value })
+    } catch {
+      /* Here it is old already. */
+    }
+  }
+
+  return Object.assign(look, { forget })
 }
 
 export interface Dictionaries {
   account: Dictionary<Account>
-  fields: Record<EntityType, Dictionary<Field[]>>
+  fields: (of: FieldsOf) => Dictionary<Field[]>
   pipelines: Dictionary<Pipeline[]>
   people: Dictionary<Person[]>
   person: (id: number) => Dictionary<Person | null>
+  forget: (what?: Remembered, of?: FieldsOf) => Promise<void>
 }
 
 const PIPELINES = 'GET /api/v4/leads/pipelines'
+/* A list is by its id: its fields are another dictionary than those of any other. */
+const FIXED_FIELDS = ['leads', 'contacts', 'companies', 'customers', 'segments'] as const
+
+/** Where the fields of one kind are listed: amo has three shapes of address for it. */
+function fieldList(of: FieldsOf): { operation: string; parts: Parts } {
+  if (typeof of === 'object') {
+    checkId('GET /api/v4/catalogs/{list_id}/custom_fields', of.catalog, 'catalog')
+    return { operation: 'GET /api/v4/catalogs/{list_id}/custom_fields', parts: { path: { list_id: of.catalog } } }
+  }
+  if (of === 'segments') return { operation: 'GET /api/v4/customers/segments/custom_fields', parts: {} }
+  return { operation: 'GET /api/v4/{entity_type}/custom_fields', parts: { path: { entity_type: of } } }
+}
 
 /** What is known of one account, common to all clients made of one by `with`. */
 export function createDictionaries(transport: Transport, cache: Cache, origin: string): Dictionaries {
-  const fieldsOf = (entity: EntityType) =>
-    remembered(cache, `${origin} ${entity} fields`, z.array(fieldShape), () =>
-      everyOf(transport, {
-        operation: 'GET /api/v4/{entity_type}/custom_fields',
-        key: 'custom_fields',
-        shape: fieldShape,
-        parts: { path: { entity_type: entity } },
-      }),
+  const lists = new Map<string, Dictionary<Field[]>>()
+  function fields(of: FieldsOf): Dictionary<Field[]> {
+    const name = typeof of === 'object' ? `catalog ${of.catalog}` : of
+    const known = lists.get(name)
+    if (known) return known
+    const { operation, parts } = fieldList(of)
+    const asked = remembered(cache, `${origin} ${name} fields`, z.array(fieldShape), () =>
+      everyOf(transport, { operation, key: 'custom_fields', shape: fieldShape, parts }),
     )
+    lists.set(name, asked)
+    return asked
+  }
 
   const persons = new Map<number, Dictionary<Person | null>>()
   function person(id: number): Dictionary<Person | null> {
@@ -193,58 +238,72 @@ export function createDictionaries(transport: Transport, cache: Cache, origin: s
     return asked
   }
 
-  return {
-    account: remembered(cache, `${origin} account`, accountShape, async () => {
-      const operation = 'GET /api/v4/account'
-      const query = { with: 'datetime_settings,amojo_id,drive_url' }
-      return readBody(accountShape, operation, await transport.send(operation, { query }))
-    }),
-    fields: { leads: fieldsOf('leads'), contacts: fieldsOf('contacts'), companies: fieldsOf('companies') },
-    pipelines: remembered(cache, `${origin} pipelines`, z.array(pipelineShape), async () => {
-      const answer = await transport.send(PIPELINES)
-      const { elements } = readList('pipelines', PIPELINES, answer)
-      /* An account without a pipeline does not exist. */
-      if (elements.length === 0) throw new AmoError('unavailable', { operation: PIPELINES, status: answer.status })
-      return readAll(pipelineShape, PIPELINES, answer, elements)
-    }),
-    people: remembered(
-      cache,
-      `${origin} people`,
-      z.array(personShape),
-      () => everyOf(transport, { operation: 'GET /api/v4/users', key: 'users', shape: personShape, parts: {} }),
-      /* Half a minute is its usual time and no silence. */
-      60_000,
-    ),
-    person,
+  const account = remembered(cache, `${origin} account`, accountShape, async () => {
+    const operation = 'GET /api/v4/account'
+    const query = { with: 'datetime_settings,amojo_id,drive_url,is_api_filter_enabled' }
+    return readBody(accountShape, operation, await transport.send(operation, { query }))
+  })
+  const pipelines = remembered(cache, `${origin} pipelines`, z.array(pipelineShape), async () => {
+    const answer = await transport.send(PIPELINES)
+    const { elements } = readList('pipelines', PIPELINES, answer)
+    /* An account without a pipeline does not exist. */
+    if (elements.length === 0) throw new AmoError('unavailable', { operation: PIPELINES, status: answer.status })
+    return readAll(pipelineShape, PIPELINES, answer, elements)
+  })
+  const people = remembered(
+    cache,
+    `${origin} people`,
+    z.array(personShape),
+    () => everyOf(transport, { operation: 'GET /api/v4/users', key: 'users', shape: personShape, parts: {} }),
+    /* Half a minute is its usual time and no silence. */
+    60_000,
+  )
+
+  async function forget(what?: Remembered, of?: FieldsOf): Promise<void> {
+    const old: { forget: () => Promise<void> }[] = []
+    if (what === undefined || what === 'account') old.push(account)
+    if (what === undefined || what === 'pipelines') old.push(pipelines)
+    if (what === undefined || what === 'people') old.push(people, ...persons.values())
+    if (what === undefined || what === 'fields') {
+      if (of) old.push(fields(of))
+      else {
+        /* Also those this client has not asked for: a cache may be shared. */
+        for (const kind of FIXED_FIELDS) fields(kind)
+        old.push(...lists.values())
+      }
+    }
+    await Promise.all(old.map((dictionary) => dictionary.forget()))
   }
+
+  return { account, fields, pipelines, people, person, forget }
 }
 
 const stageIn = (all: readonly Pipeline[], pipelineId: number, statusId: number): Stage | undefined =>
   all.find(({ id }) => id === pipelineId)?._embedded.statuses.find(({ id }) => id === statusId)
 
 export function createDirectory(dictionaries: Dictionaries, signal?: AbortSignal): Directory & FieldEncoder {
-  const { account, fields, pipelines, people, person } = dictionaries
+  const { account, fields, pipelines, people, person, forget } = dictionaries
 
   async function stage(pipelineId: number, statusId: number): Promise<Stage | null> {
     const holds = (known: Pipeline[]): boolean => stageIn(known, pipelineId, statusId) !== undefined
     return stageIn(await pipelines({ holds, signal }), pipelineId, statusId) ?? null
   }
 
-  async function encode(entity: EntityType, inputs: FieldInputs, options?: WriteOptions): Promise<EncodedFields> {
+  async function encode(of: FieldsOf, inputs: FieldInputs, options?: WriteOptions): Promise<EncodedFields> {
     if (Object.keys(inputs).length === 0) return { encoded: [], accepted: {}, problems: [] }
     const holds = (known: Field[]): boolean =>
       encodeFields(known, inputs, options).problems.every(
         ({ code }) => code !== 'unknown_field' && code !== 'no_such_option',
       )
-    return encodeFields(await fields[entity]({ holds, signal }), inputs, options)
+    return encodeFields(await fields(of)({ holds, signal }), inputs, options)
   }
 
   return {
     account: () => account({ signal }),
-    fields: (entity) => fields[entity]({ signal }),
-    async field(entity, idOrCode) {
+    fields: async (of) => fields(of)({ signal }),
+    async field(of, idOrCode) {
       const holds = (known: Field[]): boolean => findField(known, idOrCode) !== undefined
-      return findField(await fields[entity]({ holds, signal }), idOrCode) ?? null
+      return findField(await fields(of)({ holds, signal }), idOrCode) ?? null
     },
     pipelines: () => pipelines({ signal }),
     stage,
@@ -261,10 +320,11 @@ export function createDirectory(dictionaries: Dictionaries, signal?: AbortSignal
     },
     person: async (id) => (id === 0 ? null : person(id)({ holds: (known) => known !== null, signal })),
     people: () => people({ signal }),
-    async check(entity, inputs, options) {
-      const { accepted, problems } = await encode(entity, inputs, options)
+    async check(of, inputs, options) {
+      const { accepted, problems } = await encode(of, inputs, options)
       return { accepted, problems }
     },
+    forget,
     encode,
   }
 }

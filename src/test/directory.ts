@@ -1,17 +1,31 @@
-// Dictionaries: the account, fields, pipelines, people, reasons of loss.
+// Dictionaries: the account, pipelines, people, reasons of loss. Fields stand in custom-fields.ts.
 
 import { list, readFilters } from './list.ts'
+import { pipelineView, statusView, wantsDescriptions } from './pipelines.ts'
 import { link, NO_CONTENT, ok, problem, withs, type Ctx, type Reply } from './reply.ts'
-import type { CustomField, EntityType, Pipeline, Status, User } from './types.ts'
+import type { User } from './types.ts'
 
 /** Parts of the account that amo puts into `_embedded` when asked. */
-const ACCOUNT_EMBEDDED = ['users_groups', 'task_types', 'datetime_settings', 'entity_names', 'amojo_rights']
-const ACCOUNT_PLAIN = ['amojo_id', 'version', 'drive_url']
+const ACCOUNT_EMBEDDED = ['users_groups', 'task_types', 'datetime_settings', 'amojo_rights']
+const ACCOUNT_PLAIN = ['amojo_id', 'version', 'drive_url', 'entity_names', 'is_api_filter_enabled', 'invoices_settings']
 
 export function getAccount(ctx: Ctx): Reply {
   const { account } = ctx.world
-  const { amojo_id, version, drive_url, task_types, users_groups, datetime_settings, ...base } = account
-  const asked = withs(ctx, [...ACCOUNT_PLAIN, ...ACCOUNT_EMBEDDED])
+  const {
+    amojo_id,
+    version,
+    drive_url,
+    task_types,
+    users_groups,
+    datetime_settings,
+    is_api_filter_enabled,
+    invoices_settings,
+    ...base
+  } = account
+  const asked = new Set(ctx.query.get('with')?.split(',').filter(Boolean))
+  /* One value amo does not know refuses the whole question. */
+  if ([...asked].some((name) => ![...ACCOUNT_PLAIN, ...ACCOUNT_EMBEDDED].includes(name)))
+    return problem(400, 'Invalid with')
   const parts: Record<string, unknown> = {
     amojo_id,
     version,
@@ -19,7 +33,11 @@ export function getAccount(ctx: Ctx): Reply {
     task_types,
     users_groups,
     datetime_settings,
-    entity_names: {},
+    is_api_filter_enabled,
+    invoices_settings,
+    entity_names: {
+      leads: { en: { singular_form: { default: 'lead' }, plural_form: { default: 'leads' }, gender: 'f' } },
+    },
     amojo_rights: { can_direct: true, can_create_groups: true },
   }
   const pick = (names: string[]) =>
@@ -36,38 +54,6 @@ export function getAccount(ctx: Ctx): Reply {
   })
 }
 
-function fieldView(ctx: Ctx, field: CustomField) {
-  return {
-    ...field,
-    account_id: ctx.world.account.id,
-    _links: link(ctx, `${field.entity_type}/custom_fields/${field.id}`),
-  }
-}
-
-export function listFields(ctx: Ctx): Reply {
-  const fields = ctx.world.fields[ctx.params[0] as EntityType]
-  return list(ctx, {
-    key: 'custom_fields',
-    items: fields,
-    id: (field) => field.id,
-    view: (field) => fieldView(ctx, field),
-    filters: {
-      type: (parts) => {
-        const wanted = new Set(parts.map((part) => part.value))
-        return (field) => wanted.has(field.type)
-      },
-    },
-    orders: { id: (field) => field.id, sort: (field) => field.sort },
-    natural: (a, b) => a.sort - b.sort || a.id - b.id,
-    totals: true,
-  })
-}
-
-export function getField(ctx: Ctx): Reply {
-  const field = ctx.world.fields[ctx.params[0] as EntityType].find((one) => one.id === Number(ctx.params[1]))
-  return field ? ok(fieldView(ctx, field)) : problem(404, 'Custom field not found')
-}
-
 /** A dictionary that amo gives whole, without pages. */
 function whole(ctx: Ctx, path: string, key: string, items: unknown[]): Reply {
   // Nothing here has filters or pages: what was sent is ignored.
@@ -79,17 +65,6 @@ function whole(ctx: Ctx, path: string, key: string, items: unknown[]): Reply {
     json: { _total_items: items.length, _links: link(ctx, path), _embedded: { [key]: items } },
   }
 }
-
-const statusView = (ctx: Ctx, status: Status) => ({
-  ...status,
-  _links: link(ctx, `leads/pipelines/${status.pipeline_id}/statuses/${status.id}`),
-})
-
-const pipelineView = (ctx: Ctx, pipeline: Pipeline) => ({
-  ...pipeline,
-  _links: link(ctx, `leads/pipelines/${pipeline.id}`),
-  _embedded: { statuses: pipeline._embedded.statuses.map((status) => statusView(ctx, status)) },
-})
 
 const noPipeline = () => problem(404, 'Pipeline not found')
 
@@ -111,7 +86,7 @@ export function getPipeline(ctx: Ctx): Reply {
 export function listStatuses(ctx: Ctx): Reply {
   const pipeline = ctx.world.pipelines.get(Number(ctx.params[0]))
   if (!pipeline) return noPipeline()
-  const statuses = pipeline._embedded.statuses.map((status) => statusView(ctx, status))
+  const statuses = pipeline._embedded.statuses.map((status) => statusView(ctx, status, wantsDescriptions(ctx)))
   return whole(ctx, `leads/pipelines/${pipeline.id}/statuses`, 'statuses', statuses)
 }
 
@@ -119,19 +94,22 @@ export function getStatus(ctx: Ctx): Reply {
   const pipeline = ctx.world.pipelines.get(Number(ctx.params[0]))
   if (!pipeline) return noPipeline()
   const status = pipeline._embedded.statuses.find((one) => one.id === Number(ctx.params[1]))
-  return status ? ok(statusView(ctx, status)) : problem(404, 'Status not found')
+  return status ? ok(statusView(ctx, status, wantsDescriptions(ctx))) : problem(404, 'Status not found')
 }
 
 function userView(ctx: Ctx, user: User, asked: Set<string>) {
   const embedded: Record<string, unknown> = {}
-  if (asked.has('role')) embedded.roles = []
+  const role = ctx.world.roles.get(Number(user.rights.role_id))
+  if (asked.has('role')) embedded.roles = role ? [{ id: role.id, name: role.name }] : []
   if (asked.has('group'))
     embedded.groups = ctx.world.account.users_groups.filter((group) => group.id === (user.rights.group_id ?? 0))
-  const { phone_number, amojo_id, ...shown } = user
+  const { phone_number, amojo_id, uuid, user_rank, ...shown } = user
   return {
     ...shown,
     ...(asked.has('phone_number') ? { phone_number } : {}),
     ...(asked.has('amojo_id') ? { amojo_id } : {}),
+    ...(asked.has('uuid') ? { uuid } : {}),
+    ...(asked.has('user_rank') ? { user_rank } : {}),
     _links: link(ctx, `users/${user.id}`),
     ...(Object.keys(embedded).length > 0 ? { _embedded: embedded } : {}),
   }
@@ -156,11 +134,16 @@ export function getUser(ctx: Ctx): Reply {
   return user ? ok(userView(ctx, user, withs(ctx, USER_WITH))) : problem(404, 'User not found')
 }
 
+/** amo knows about 150; a few are enough. */
+const CURRENCIES = ['BYN', 'EUR', 'KZT', 'RUB', 'USD']
+
+export function listCurrencies(ctx: Ctx): Reply {
+  return list(ctx, { key: 'currencies', items: CURRENCIES, id: (code) => code, view: (code) => ({ code }) })
+}
+
 export function listLossReasons(ctx: Ctx): Reply {
-  const reasons = [...ctx.world.lossReasons.values()].map((reason) => ({
-    ...reason,
-    _links: link(ctx, `leads/loss_reasons/${reason.id}`),
-  }))
+  const sorted = [...ctx.world.lossReasons.values()].toSorted((a, b) => a.sort - b.sort || a.id - b.id)
+  const reasons = sorted.map((reason) => ({ ...reason, _links: link(ctx, `leads/loss_reasons/${reason.id}`) }))
   return whole(ctx, 'leads/loss_reasons', 'loss_reasons', reasons)
 }
 

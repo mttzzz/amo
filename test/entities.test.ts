@@ -1,6 +1,9 @@
 import { afterEach, expect, test } from 'bun:test'
 
+import { z } from 'zod'
+
 import { createAmo, createBudget, type Lead, type Page, phonesOf } from '../src/index.ts'
+import { type Changed, changeMany, removeOne, writeMany } from '../src/requests.ts'
 import { type AmoServer, startAmo } from '../src/test/index.ts'
 import { clientOf, json } from './support.ts'
 
@@ -244,6 +247,113 @@ test('an answer that is not what was asked for is a failure, never «nothing fou
   await expect(odd.leads.update(1, { price: 1 })).rejects.toMatchObject({ kind: 'unknown_outcome' })
 })
 
+const EDIT = 'PATCH /api/v4/leads'
+/** A client of an amo that answers each request with the next of these, and what was sent to it. */
+function answering(...answers: Response[]) {
+  const sent: unknown[] = []
+  const amo = clientOf({
+    fetch: async (_url, { body }) => {
+      sent.push(typeof body === 'string' ? JSON.parse(body) : undefined)
+      return answers.shift() ?? json({}, 500)
+    },
+  })
+  return { transport: amo.transport, sent }
+}
+const price = (id: number) => ({ id, price: 1 })
+const written = (...ids: number[]) => json({ _embedded: { leads: ids.map((id) => ({ id, updated_at: 7 })) } })
+const outcomes = async (changes: Promise<Changed[]>) => (await changes).map(({ outcome }) => outcome)
+
+test('several changes are told one by one, in the order they were given', async () => {
+  const { transport, sent } = answering(written(2))
+  const changes = await changeMany(transport, EDIT, { key: 'leads', body: [price(1), price(2), { id: 3 }] })
+  expect(changes).toEqual([
+    { id: 1, outcome: 'missing', updated_at: null },
+    { id: 2, outcome: 'written', updated_at: 7 },
+    { id: 3, outcome: 'nothing', updated_at: null },
+  ])
+  expect(sent).toEqual([[price(1), price(2)]])
+  expect(await outcomes(changeMany(transport, EDIT, { key: 'leads', body: [{ id: 3 }] }))).toEqual(['nothing'])
+  expect(sent).toHaveLength(1)
+})
+
+test('one id twice, no id and too many at once are refused before anything is sent', async () => {
+  const { transport, sent } = answering()
+  const change = (body: { id: number }[], most?: number) => changeMany(transport, EDIT, { key: 'leads', body, most })
+  await expect(change([price(1), price(2), price(1)])).rejects.toMatchObject({
+    faults: [{ path: '2.id', code: 'twice' }],
+  })
+  await expect(change([price(0)])).rejects.toMatchObject({ kind: 'invalid' })
+  await expect(change([price(1), price(2)], 1)).rejects.toMatchObject({ faults: [{ code: 'too_many', max: 1 }] })
+  const create = writeMany(transport, 'POST /api/v4/leads', {
+    key: 'leads',
+    shape: z.unknown(),
+    body: [{}, {}],
+    most: 1,
+  })
+  await expect(create).rejects.toMatchObject({ faults: [{ code: 'too_many', max: 1 }] })
+  expect(sent).toEqual([])
+})
+
+test.each<[string, object, Changed['outcome'][]]>([
+  ['a text by the id', { errors: { 2: 'Lead not found' } }, ['written', 'missing', 'written']],
+  ['a code by the id', { errors: { 2: { code: 404 } } }, ['written', 'missing', 'written']],
+  [
+    'a place in the request',
+    { errors: [{ request_id: '1', errors: { code: 'EntityNotFound', path: 'id' } }] },
+    ['written', 'missing', 'written'],
+  ],
+  /* Only of those that are not there is it known that amo writes the others. */
+  ['no right', { errors: { 1: 'Not enough rights' } }, ['refused', 'unknown', 'unknown']],
+])('a refusal of single ones told as %s: what has become of each', async (_way, refusal, expected) => {
+  const { transport, sent } = answering(json({ detail: 'x', ...refusal }, 400))
+  const body = [price(1), price(2), price(3)]
+  expect(await outcomes(changeMany(transport, EDIT, { key: 'leads', body }))).toEqual(expected)
+  expect(sent).toHaveLength(1)
+})
+
+test('where one refused stops all, the others are sent once more without him', async () => {
+  const { transport, sent } = answering(json({ detail: 'x', errors: { 2: 'Source not found' } }, 400), written(1))
+  const body = [price(1), price(2)]
+  const changes = await changeMany(transport, EDIT, { key: 'leads', body, isWhole: true })
+  expect(changes).toEqual([
+    { id: 1, outcome: 'written', updated_at: 7 },
+    { id: 2, outcome: 'missing', updated_at: null },
+  ])
+  expect(sent).toEqual([body, [price(1)]])
+})
+
+test('a refusal that is not of single ones is thrown: nothing is known to be written', async () => {
+  const fault = { request_id: '0', errors: [{ code: 'TooLong', path: 'name' }] }
+  const answers = [json({ 'validation-errors': [fault] }, 400), json({ errors: { 9: 'Lead not found' } }, 400)]
+  const { transport } = answering(...answers)
+  const change = () => changeMany(transport, EDIT, { key: 'leads', body: [price(1)] })
+  await expect(change()).rejects.toMatchObject({ kind: 'invalid' })
+  await expect(change()).rejects.toMatchObject({ kind: 'not_found' })
+  /* A failure that names nobody: the gateway has given up, and anything may have been written. */
+  await expect(change()).rejects.toMatchObject({ kind: 'unknown_outcome' })
+})
+
+test('new ones come back in the order they were given, and all of them or it is not known', async () => {
+  const made = (...places: number[]) =>
+    json({ _embedded: { leads: places.map((place) => ({ id: 10 + place, request_id: String(place) })) } })
+  const { transport, sent } = answering(made(1, 0), made(0))
+  const create = () =>
+    writeMany(transport, 'POST /api/v4/leads', { key: 'leads', shape: z.looseObject({ id: z.int() }), body: [{}, {}] })
+  expect(await create()).toMatchObject([{ id: 10 }, { id: 11 }])
+  await expect(create()).rejects.toMatchObject({ kind: 'unknown_outcome', faults: [{ code: 'not_all' }] })
+  expect(await writeMany(transport, 'POST /api/v4/leads', { key: 'leads', shape: z.unknown(), body: [] })).toEqual([])
+  expect(sent).toHaveLength(2)
+})
+
+test('taking away tells whether there was anything', async () => {
+  const gone = json({ detail: 'Lead not found' }, 404)
+  const { transport } = answering(new Response(null, { status: 204 }), gone, json({ detail: 'no' }, 400))
+  const remove = () => removeOne(transport, 'DELETE /api/v4/sources/{id}', { path: { id: 1 } })
+  expect(await remove()).toBeTrue()
+  expect(await remove()).toBeFalse()
+  await expect(remove()).rejects.toMatchObject({ kind: 'invalid' })
+})
+
 test('accepted is not done: what amo has only taken is of unknown outcome', async () => {
   const { amo, server } = await start({ leads: many(1), contacts: [{ id: 5, name: 'Known' }] })
   const unknown = { kind: 'unknown_outcome' }
@@ -253,7 +363,8 @@ test('accepted is not done: what amo has only taken is of unknown outcome', asyn
   await expect(amo.unsorted.accept('abc')).rejects.toMatchObject(unknown)
   /* Who reads no answer is told that there is none. */
   expect(await amo.call('PATCH /api/v4/tasks/{id}', { path: { id: 1 }, body: { text: 'x' } })).toBeNull()
-  const half = clientOf({ fetch: async () => json({ _embedded: { links: [{ to_entity_id: 5 }] } }) })
+  const tie = { entity_id: 1, to_entity_id: 5, to_entity_type: 'contacts' }
+  const half = clientOf({ fetch: async () => json({ _embedded: { links: [tie] } }) })
   await expect(half.leads.link(1, { contacts: [5, 6] })).rejects.toMatchObject(unknown)
 })
 
@@ -347,7 +458,8 @@ test('what amo calls a duplicate and does not show is an error, not a second req
       return json({ _embedded: { unsorted: [stranger] }, _links: { next: {} } })
     },
   })
-  const refused = { kind: 'unavailable', faults: [{ path: 'source_uid', code: 'duplicate' }] }
+  /* Not «unavailable»: what is sent again after a manager has accepted it makes a second deal. */
+  const refused = { kind: 'unknown_outcome', faults: [{ path: 'source_uid', code: 'duplicate' }] }
   await expect(amo.unsorted.addForm(form('request-1', { contact: undefined }))).rejects.toMatchObject(refused)
   await expect(amo.unsorted.addCall(callOf('call-1'))).rejects.toMatchObject(refused)
   /* One look each: the newest come first, so what is older than the request is not walked through. */

@@ -84,11 +84,21 @@ test('a field and an option made a minute ago are found, a dead one does not ask
 })
 
 test('when amo is silent a known answer serves after two seconds, or at the deadline; people get a minute', async () => {
-  const { amo, server } = await start()
+  const { server } = await start()
+  const spoken = Promise.withResolvers<void>()
+  let isSilent = false
+  /* A silence that can be broken: what was asked during it is answered at the end, and nothing is left under way. */
+  const amo = clientOf({
+    fetch: async (url, init) => {
+      if (!isSilent) return server.fetch(url, init)
+      await spoken.promise
+      return server.fetch(url, { ...init, signal: undefined })
+    },
+  })
   const [pipelines, people] = [await amo.directory.pipelines(), await amo.directory.people()]
   jest.useFakeTimers()
   later(60 * MINUTE)
-  server.trap('hang')
+  isSilent = true
   const unheard = amo.directory.account()
   const patient = amo.directory.pipelines()
   const hasty = amo.with({ signal: AbortSignal.timeout(100) }).directory.pipelines()
@@ -106,6 +116,8 @@ test('when amo is silent a known answer serves after two seconds, or at the dead
   expect(Bun.peek.status(slow)).toBe('pending')
   await pass(58_000)
   expect(await slow).toEqual(people)
+  spoken.resolve()
+  await Promise.all([unheard, amo.directory.pipelines(), amo.directory.people()])
 })
 
 test('only a known answer that holds what is looked for, and not older than a day, stands in for a silent amo', async () => {
@@ -135,7 +147,7 @@ test('only a known answer that holds what is looked for, and not older than a da
   server.trap('no_list', { times: 1 })
   later(-24 * 60 * MINUTE)
   expect(await amo.directory.pipelines()).toMatchObject([{ id }])
-  server.trap('blocked')
+  server.trap('blocked', { on: 'GET /api/v4/leads/pipelines' })
   await expect(amo.directory.pipelines()).rejects.toMatchObject({ kind: 'forbidden' })
 })
 

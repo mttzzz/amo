@@ -52,6 +52,16 @@ test('the id of a company given as a contact deletes nothing, and the reverse', 
   expect(server.world.companies.get(30)?.is_deleted).toBeFalse()
 })
 
+test('buyers are deleted for good, and those gone before are no fault', async () => {
+  const { server, own } = await start({
+    account: { customers_mode: 'segments' },
+    customers: [{ id: 5, name: 'Buyer' }],
+  })
+  expect(await own.remove('customers', [5, 999])).toEqual([])
+  expect(server.world.customers.has(5)).toBeFalse()
+  expect(await own.remove('customers', [5])).toEqual([])
+})
+
 test('tasks and notes go for good; a service message is amo’s own and stays', async () => {
   const { server, own } = await start({
     leads: [{ id: 10 }],
@@ -158,6 +168,7 @@ test('the people in one answer are those who are not switched off', async () => 
   const people = await own.people()
   expect(people.map((person) => person.name)).toEqual(['Admin', 'Free'])
   expect(people[1]).toMatchObject({ phone_number: '375290000003', rights: { is_free: true, is_admin: false } })
+  expect(people[1]).toMatchObject({ group_name: 'Sales', avatar: null })
 })
 
 test('the account at once says what the official dictionaries say', async () => {

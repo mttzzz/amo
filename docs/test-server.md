@@ -17,6 +17,10 @@ Beside the seed, `startAmo` takes `now` (seconds or a function, for tests that s
 
 Every answer closes its connection. With `keepAlive: true` connections are kept, as amo keeps them, and what a client then repeats by itself is seen in `server.requests`: Bun sends a DELETE again when a kept connection closes without an answer, unless it asked `keepalive: false`.
 
+## Without a port
+
+`createAmoHandler(seed)` is the same account for a program that serves amo's page beside its own things: `handle(request)` gives a `Response`, or `null` for an address this server does not know. `page: true` lets requests without a key in, as those of the employee `account.current_user_id`. `reset(seed)` puts another account in its place (without a seed the first one), with no traps, keys and requests left; `startAmo` has it too.
+
 ## Seed
 
 Records in amo's own shape, as partial as you like; ids, times, names and links are filled in. A seed that cannot be true (a deal in a stage that does not exist, a value outside a list) is an error at the start.
@@ -32,7 +36,7 @@ await startAmo({
 })
 ```
 
-Also `users`, `pipelines`, `companies`, `tasks`, `notes`, `unsorted`, `links`, `lossReasons`, `events`. A fresh account has pipeline 100 with the stages 101 (incoming), 102, 103, 142, 143; user 1, an administrator, whose key every key is; the fields every account has: PHONE (91) and EMAIL (92) of contacts and companies, POSITION, WEB, ADDRESS, and the 19 marks of advertising of a deal (`UTM_SOURCE`, …).
+Also `users`, `pipelines`, `companies`, `tasks`, `notes`, `unsorted`, `links`, `lossReasons`, `events`, `otherFields` (of `customers`, `segments`, `catalog:<id>`), `fieldGroups`, `roles`, `widgets`, `cardLooks`. A fresh account has pipeline 100 with the stages 101 (incoming), 102, 103, 142, 143; user 1, an administrator, whose key every key is; the fields every account has: PHONE (91) and EMAIL (92) of contacts and companies, POSITION, WEB, ADDRESS, and the 19 marks of advertising of a deal (`UTM_SOURCE`, …).
 
 ## Looking at what was done
 
@@ -63,17 +67,69 @@ const remove = server.trap('empty_200', { on: 'GET /api/v4/leads', times: 1 })
 | `false_402`, `not_paid`                   | 402                                                                                              |
 | `over_plan`                               | writes refused: «Not enough rights», «Payment Required», «Код ошибки 205»                        |
 | `try_again`                               | 400 «Возникла системная ошибка…»                                                                 |
+| `file_not_found`                          | 404 «File not found.» as JSON, though the thing is there; nothing done                           |
 | `no_words`                                | 400 with an empty body; nothing done                                                             |
 | `no_list`, `bad_element`                  | a list is missing, or one `id` in it is a string (`id: 'missing'`: absent)                       |
 | `short_page`, `foreign_next`, `same_page` | a short page without `next`, `next` on a foreign host, `page` ignored                            |
 | `filters_ignored`                         | everything is returned                                                                           |
 | `accepted_202`                            | a write answers 202 and is never done; `done: 'later'`: after the next request                   |
+| `key_refused_here`                        | 401 «Access denied.» to the method it is set `on`; the key is good to `GET /account`             |
+| `ip_refused`                              | 401 to everything, the exchange of keys too: the request comes from an address not let in        |
+| `admin_only`                              | 403 «Admin access only» to users: the key's person is no administrator                           |
+| `switched_off`                            | refused with amo's words for a function that is off (`text`, `status`)                           |
 | `renamed`                                 | 401 `x-error: Account not found`; `/oauth2/account/subdomain` names the new address, which works |
+| `quota_full`                              | 402 «Upload limit exceeded» to a new upload: a person's token at a full Drive                    |
+| `session_gone`                            | the upload session is forgotten: 404 to its part                                                 |
+| `call_not_found`                          | a call: 400 «Entity not found» (263) although the card is there, as for a contact just made      |
+| `heavy_range`                             | a range of time wider than `wider` seconds (a day) never answers; with `status` it answers that  |
+| `loose_seconds`                           | events of one second are ordered anew for every depth of a page: pages overlap and lose some     |
+
+## Cards
+
+The filter of a list by custom fields is refused («Invalid filter for current account») unless the seed says `account: { is_api_filter_enabled: true }`; the lists of amo's own page (`/ajax/leads/list/`, `/ajax/contacts/list/…`) filter by fields in both. Seeds `elementLinks` (elements of lists tied to cards) and `subscriptions` (followers by deal id). Tags of contacts and companies are one list. As amo does: a change of several with an unknown id writes the others, a link of several writes what it can and refuses the whole, one unknown id empties the bulk list of links, and the answer to a creation of several deals names the wrong contacts.
+
+## Drive
+
+The same server is Drive: `drive_url` of its account is its own address, unless the seed names another. It holds sessions, parts, files with versions and the bin, links that need no key (after a minute of the account's clock they move to a storage address that lives two days, also past a deletion), and the files of cards. It misleads as Drive does: a part sent twice is appended (only the last is refused the second time, 409), an unknown filter is ignored, a PUT of a file in the bin or of a uuid in capitals is accepted and ties nothing, the answer to an upload names a second before the one the file is kept with. A key whose claims lack `files` hears 401 of Drive and 403 «Invalid scope» of the card files.
+
+```ts
+await startAmo({
+  drive: {
+    max_part_size: 4, // 524288 by default: a short file then takes several parts
+    files: [{ name: 'offer.pdf', content: 'bytes', cards: [{ entity: 'leads', id: 1001 }] }],
+  },
+})
+```
+
+Also `limit` (bytes of the plan), `max_file_size`, and of a file `uuid`, `mime_type`, `created_at`, `created_by` (`external`: a client, `bot`), `deleted`. `server.world.drive` holds `files`, `sessions` and `ties`. There are no buyers: files of a `customers` card answer 404.
 
 ## amo's own page addresses
 
-What `@mttzzz/amo/private` calls (`docs/private.md`), misleading as amo does: deleting and restoring, the search of the header, sums, limits, people, the account at once, renaming a source. As at amo they take only `x-requested-with: XMLHttpRequest` and refuse with a page of HTML; forms are read with PHP brackets; traps work there too. Their seeds are `catalogs`, `catalogElements`, `sources`, `limits` and a user's `phone_number`. The key's user deletes what his rights let him: `rights: { leads: { delete: 'M' } }` keeps the deals of others.
+What `@mttzzz/amo/private` calls (`docs/private.md`), misleading as amo does: deleting and restoring (a card takes its tasks and notes into the bin with it), the search of the header, sums, limits, people, the account at once, renaming a source. As at amo they take only `x-requested-with: XMLHttpRequest` and refuse with a page of HTML; forms are read with PHP brackets; traps work there too. Their seeds are `catalogs`, `catalogElements`, `sources`, `limits` and a user's `phone_number`. The key's user deletes what his rights let him: `rights: { leads: { delete: 'M' } }` keeps the deals of others.
+
+## Sources, buttons, bots, templates, talks, short links, webhooks, chats
+
+They mislead as amo does: a removed source comes back under its `external_id` with its old name, a switched off bot takes its run and does nothing, removing a missing template is a 500. Seeds:
+
+```ts
+await startAmo({
+  sources: [{ external_id: 'site', name: 'Site' }], // without `external_id`: amo's own, which `/sources` does not tell
+  bots: [{ id: 1, name: 'Bot', active: false }],
+  botWaits: [7], // waiting steps a `continue` may answer
+  chatTemplates: [{ id: 5, type: 'waba' }],
+  talks: [{ talk_id: 1, contact_id: 3, entity_type: 'lead', entity_id: 10 }],
+  talkMessages: [{ talk_id: 1 }],
+  webhooks: [{ destination: 'https://example.com/hook', disabled: true }],
+  channel: { id: 'channel', secret: 'secret' }, // the channel of chats; without it chats and messages are refused
+})
+```
+
+`server.world` holds what was done: `botRuns`, `botReplies`, `shortLinks`, `websiteButtons`, `amojo` (the chats of the signed host, which is served here too). amo switching a webhook off is `server.world.webhooks.get(id).disabled = true`; an integration without a widget is the trap `switched_off` with the text «Integration needs widget to perform this operation». What a channel opens (talks, their messages, chats of contacts, amojo) is as the reference tells it.
+
+## Notes, tasks, calls, events
+
+The lists, writes and refusals of notes (of buyers too, unless `customers_mode` is `disabled`) and tasks, `POST /api/v4/calls`, the window of a call, and events. Writes of deals, contacts, companies, notes and tasks make events (`server.world.events`); a seed may add its own. It misleads as amo does: new notes for several cards of which one is missing write the others and refuse; a change of several tasks leaves the missing out of a 200; a result for a task completed this very second is «Task not modified» (with a standing `now`: whenever it was completed at that moment).
 
 ## Not there yet
 
-Webhooks as their sender, OAuth, Drive, chats, the API of lists and products, customers, sources, widgets, and writes to the dictionaries (fields, pipelines, users, tags). Those addresses answer 501 and say so in the console, so that a gap here does not pass for an answer of amo.
+Webhooks as their sender and OAuth. Addresses that are not there answer 501 and say so in the console, so that a gap here does not pass for an answer of amo.

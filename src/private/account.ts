@@ -14,6 +14,10 @@ export interface Employee extends Person {
   phone_number: string | null
   /** By it he goes in the chats. */
   amojo_id: string | null
+  /** The address of the picture; `null`: none. */
+  avatar: string | null
+  /** The name of his department. */
+  group_name: string | null
 }
 
 const yes = z.enum(['Y', 'N']).transform((letter) => letter === 'Y')
@@ -34,19 +38,26 @@ const employeeShape = z
     group: z.string().regex(/^group_\d+$/u),
     phone: filled,
     amojo_id: filled,
+    avatar: filled,
   })
-  .transform(({ id, title, login, active, is_admin, free_user, group, phone, amojo_id }): Employee => ({
+  .transform(({ id, title, login, active, is_admin, free_user, group, phone, amojo_id, avatar }) => ({
     id,
     name: title,
     email: login,
     rights: { is_admin, is_active: active, is_free: free_user, group_id: Number(group.slice('group_'.length)) },
     phone_number: phone,
     amojo_id,
+    avatar,
   }))
 
 export async function readPeople(transport: Transport): Promise<Employee[]> {
-  const shape = z.object({ managers: z.record(z.string(), employeeShape) })
-  return Object.values(readBody(shape, PEOPLE, await transport.send(PEOPLE)).managers)
+  /* The departments are named beside the people, by the same `group_0`. */
+  const shape = z.object({ managers: z.record(z.string(), employeeShape), groups: mapOf(z.string()) })
+  const { managers, groups } = readBody(shape, PEOPLE, await transport.send(PEOPLE))
+  return Object.values(managers).map((person) => ({
+    ...person,
+    group_name: groups[`group_${person.rights.group_id}`] ?? null,
+  }))
 }
 
 /* The old numbers of the types. One that is not here is given as its number: such a field is read, and written in amo's own

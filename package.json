@@ -14,9 +14,13 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./chats": "./src/chats/index.ts",
+    "./files": "./src/files/index.ts",
+    "./oauth": "./src/oauth/index.ts",
     "./private": "./src/private/index.ts",
     "./reference": "./src/reference/index.ts",
-    "./test": "./src/test/index.ts"
+    "./test": "./src/test/index.ts",
+    "./walk": "./src/walk/index.ts"
   },
   "scripts": {
     "fmt": "bun fmt --no-script",

@@ -384,7 +384,7 @@ describe('reading', () => {
     const found = async (query: string) =>
       (await get(server, `/api/v4/contacts?query=${encodeURIComponent(query)}`)).status === 200
     expect(await Promise.all(['+375 29 000-00-01', '290000001', 'known'].map(found))).toEqual([true, true, true])
-    expect(await Promise.all(['80290000001', 'Kn', '001'].map(found))).toEqual([false, false, false])
+    expect(await Promise.all(['80290000001', 'Kn', '01'].map(found))).toEqual([false, false, false])
   })
 
   test('links of many: fifty ids at most, one unknown empties the answer', async () => {
@@ -651,7 +651,9 @@ test('an address amo has and this server has not yet is no 404', async () => {
   await using server = await startAmo()
   const said = spyOn(console, 'error').mockImplementation(() => undefined)
   const headers = { authorization: 'Bearer key' }
-  expect((await fetch(`${server.origin}/api/v4/sources`, { headers })).status).toBe(501)
+  /* The exchange of the keys of before OAuth: nobody needs it any more. */
+  const old = await fetch(`${server.origin}/oauth2/exchange_api_key`, { method: 'POST', headers })
+  expect(old.status).toBe(501)
   expect((await fetch(`${server.origin}/api/v4/nothing`, { headers })).status).toBe(404)
   expect(said).toHaveBeenCalledTimes(1)
   said.mockRestore()

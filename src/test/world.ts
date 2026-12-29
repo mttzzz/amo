@@ -2,16 +2,36 @@
 
 import { createHash } from 'node:crypto'
 
+import { createDrive, type SeedDrive, seedFiles } from './drive.ts'
 import type { FieldError } from './reply.ts'
+import { seedStock } from './stock.ts'
 import type {
   Account,
+  Agent,
   AmoEvent,
+  Bot,
+  Channel,
+  MailBox,
+  ChatTemplate,
+  ContactChat,
+  Talk,
+  TalkMessage,
+  Webhook,
   Card,
+  CardLook,
   Catalog,
   CatalogElement,
   Company,
   Contact,
   CustomField,
+  Customer,
+  CustomerStatus,
+  Segment,
+  Transaction,
+  ElementLink,
+  FieldGroup,
+  Role,
+  Widget,
   EntityType,
   Enum,
   FieldValue,
@@ -23,6 +43,7 @@ import type {
   Pipeline,
   Source,
   Status,
+  Subscriber,
   Tag,
   Task,
   Unsorted,
@@ -64,7 +85,14 @@ export interface Seed {
   users?: (Partial<Omit<User, 'rights'>> & { rights?: Partial<User['rights']> })[]
   pipelines?: SeedPipeline[]
   fields?: Partial<Record<EntityType, SeedField[]>>
+  /** Of buyers (`customers`), their `segments` and lists (`catalog:<id>`). */
+  otherFields?: Record<string, SeedField[]>
+  fieldGroups?: (Partial<FieldGroup> & Pick<FieldGroup, 'entity'>)[]
+  roles?: Partial<Role>[]
+  widgets?: (Partial<Widget> & Pick<Widget, 'code'>)[]
   lossReasons?: Partial<LossReason>[]
+  /** By the id of the pipeline. */
+  cardLooks?: Record<number, CardLook>
   leads?: SeedCard<Lead>[]
   contacts?: SeedCard<Contact>[]
   companies?: SeedCard<Company>[]
@@ -74,9 +102,32 @@ export interface Seed {
   catalogs?: Partial<Catalog>[]
   catalogElements?: (Partial<CatalogElement> & { catalog_id: number })[]
   sources?: Partial<Source>[]
+  webhooks?: (Partial<Webhook> & { destination: string })[]
+  bots?: Partial<Bot>[]
+  /** Ids of waiting steps of bots that a `continue` may answer. */
+  botWaits?: number[]
+  chatTemplates?: Partial<ChatTemplate>[]
+  talks?: Partial<Talk>[]
+  talkMessages?: (Partial<TalkMessage> & { talk_id: number })[]
+  contactChats?: (Partial<ContactChat> & { contact_id: number; chat_id: string })[]
+  channel?: Channel
+  /** By the id of the thread. */
+  mail?: Record<number, MailBox>
   limits?: Partial<Limits>
   links?: (Pick<Link, 'entity_type' | 'entity_id' | 'to_entity_type' | 'to_entity_id'> & Partial<Link>)[]
+  /** Elements of lists tied to cards; the element and its list are in the seed too. */
+  elementLinks?: ElementLink[]
+  /** Who follows the deals, by their id. */
+  subscriptions?: Record<number, Subscriber[]>
   events?: Partial<AmoEvent>[]
+  drive?: SeedDrive
+  /** Off when there is no list of products. */
+  productsEnabled?: boolean
+  customers?: (Partial<Omit<Customer, '_embedded'>> & { _embedded?: Partial<Customer['_embedded']> })[]
+  customerStatuses?: Partial<CustomerStatus>[]
+  segments?: Partial<Segment>[]
+  transactions?: (Partial<Transaction> & { customer_id: number })[]
+  agents?: Agent[]
 }
 
 export const ENTITY_TYPES: EntityType[] = ['leads', 'contacts', 'companies']
@@ -167,8 +218,11 @@ export function settle(world: World, lead: Lead): void {
   } else lead.group_id = world.users.get(lead.responsible_user_id)?.rights.group_id ?? 0
 }
 
+/** Contacts and companies are one table to amo, tags included. */
+export const tagList = (type: EntityType | 'customers') => (type === 'companies' ? 'contacts' : type)
+
 export function tagOf(world: World, type: EntityType, wanted: Partial<Tag>): Tag | undefined {
-  const tags = world.tags[type]
+  const tags = world.tags[tagList(type)]
   if (wanted.id !== undefined && wanted.name === undefined) return tags.find((tag) => tag.id === wanted.id)
   const known = tags.find((tag) => tag.name === wanted.name)
   if (known || wanted.name === undefined) return known
@@ -245,19 +299,28 @@ export function linksOf(world: World, { type, id }: Ref): Tied[] {
 
 export const exists = (world: World, { type, id }: Ref) => world[type].get(id)?.is_deleted === false
 
+const ONE_OF = {
+  leads: 'lead',
+  contacts: 'contact',
+  companies: 'company',
+  customers: 'customer',
+  tasks: 'task',
+} as const
+
 export function emit(
   world: World,
   type: string,
-  entity: Ref,
+  entity: Ref | { type: 'customers' | 'tasks'; id: number },
   now: number,
-  values: { after?: unknown[]; before?: unknown[] } = {},
+  /** `by`: whom the event names as its author; nobody for what a key writes of its own. */
+  values: { after?: unknown[]; before?: unknown[]; by?: number } = {},
 ): void {
   world.events.push({
     id: `01${String(world.events.length + 1).padStart(24, '0')}`,
     type,
     entity_id: entity.id,
-    entity_type: entity.type === 'leads' ? 'lead' : entity.type === 'contacts' ? 'contact' : 'company',
-    created_by: 0,
+    entity_type: ONE_OF[entity.type],
+    created_by: values.by ?? 0,
     created_at: now,
     value_after: values.after ?? [],
     value_before: values.before ?? [],
@@ -371,6 +434,11 @@ function accountOf(seed: Seed['account']): Account {
     currency: 'BYN',
     currency_symbol: 'Br',
     customers_mode: 'disabled',
+    is_api_filter_enabled: false,
+    is_helpbot_enabled: false,
+    is_technical_account: false,
+    mobile_feature_version: 0,
+    invoices_settings: { lang: 'en', invoices_catalog_id: null },
     is_unsorted_on: true,
     is_loss_reason_enabled: false,
     contact_name_display_order: 1,
@@ -443,10 +511,15 @@ function addPipeline(world: World, seed: SeedPipeline, index: number): void {
   })
 }
 
-function addField(world: World, entity: EntityType, seed: SeedField): void {
+/** The list with the field of a seed in it. */
+function addField(
+  world: World,
+  known: CustomField[],
+  entity: CustomField['entity_type'],
+  seed: SeedField,
+): CustomField[] {
   // A seeded field with a built-in code takes the place of the built-in one.
-  const fields = world.fields[entity].filter((field) => !seed.code || field.code !== seed.code)
-  world.fields[entity] = fields
+  const fields = known.filter((field) => !seed.code || field.code !== seed.code)
   const taken = new Set(fields.map((field) => field.id))
   const id = seed.id ?? nextId(world, taken)
   if (taken.has(id)) throw invalid(`field ${id} of ${entity} twice`)
@@ -480,6 +553,50 @@ function addField(world: World, entity: EntityType, seed: SeedField): void {
     enums: list,
     entity_type: entity,
   })
+  return fields
+}
+
+/** Fields of buyers and lists, groups of fields, roles and widgets. */
+function addSetup(world: World, seed: Seed): void {
+  for (const [pipeline, look] of Object.entries(seed.cardLooks ?? {})) world.cardLooks.set(Number(pipeline), look)
+  for (const [thread, box] of Object.entries(seed.mail ?? {})) world.mail.set(Number(thread), structuredClone(box))
+  for (const [key, fields] of Object.entries(seed.otherFields ?? {})) {
+    const list = key.startsWith('catalog:') ? Number(key.slice('catalog:'.length)) : undefined
+    const entity = list === undefined ? (key as 'customers' | 'segments') : 'catalogs'
+    let known = world.otherFields.get(key) ?? []
+    for (const field of fields)
+      known = addField(
+        world,
+        known,
+        entity,
+        list === undefined ? field : { is_visible: true, is_required: false, ...field, catalog_id: list },
+      )
+    world.otherFields.set(key, known)
+  }
+  for (const [index, group] of (seed.fieldGroups ?? []).entries()) {
+    const id = group.id ?? `${group.entity}_${nextId(world, new Set())}`
+    world.fieldGroups.push({ name: `Group ${index + 1}`, sort: 100 + index, fields: [], ...group, id })
+  }
+  for (const role of seed.roles ?? []) {
+    const id = role.id ?? nextId(world, world.roles)
+    world.roles.set(id, { name: `Role ${id}`, rights: {}, ...role, id })
+  }
+  for (const widget of seed.widgets ?? []) {
+    world.widgets.set(widget.code, {
+      id: widget.id ?? nextId(world, new Set()),
+      version: 1,
+      rating: '0',
+      settings_template: [],
+      is_lead_source: false,
+      is_work_with_dp: false,
+      is_crm_template: false,
+      client_uuid: null,
+      is_active_in_account: false,
+      pipeline_id: null,
+      settings: {},
+      ...widget,
+    })
+  }
 }
 
 function addCard(world: World, type: EntityType, seed: SeedCard<Lead> & SeedCard<Contact>, now: number): void {
@@ -498,6 +615,7 @@ function addCard(world: World, type: EntityType, seed: SeedCard<Lead> & SeedCard
     custom_fields_values,
     'custom_fields_values',
     errors,
+    world.drive,
   )
   if (errors[0]) throw invalid(`${type} ${id}: ${errors[0].code} at ${errors[0].path}`)
   for (const tag of _embedded?.tags ?? []) {
@@ -550,7 +668,13 @@ export function createWorld(seed: Seed, now: number): World {
     users: new Map(),
     pipelines: new Map(),
     fields: { leads: [], contacts: [], companies: [] },
+    otherFields: new Map(),
+    fieldGroups: [],
+    roles: new Map(),
+    widgets: new Map(),
     lossReasons: new Map(),
+    cardLooks: new Map(),
+    mail: new Map(),
     leads: new Map(),
     contacts: new Map(),
     companies: new Map(),
@@ -559,13 +683,36 @@ export function createWorld(seed: Seed, now: number): World {
     unsorted: new Map(),
     catalogs: new Map(),
     catalogElements: new Map(),
+    productsEnabled: false,
+    customers: new Map(),
+    customerStatuses: new Map(),
+    segments: new Map(),
+    transactions: new Map(),
+    customerLinks: [],
+    agents: new Map(),
     sources: new Map(),
+    webhooks: new Map(),
+    websiteButtons: new Map(),
+    bots: new Map(),
+    botRuns: [],
+    botWaits: new Set(seed.botWaits),
+    botReplies: [],
+    chatTemplates: new Map(),
+    talks: new Map(),
+    talkMessages: [],
+    contactChats: [],
+    shortLinks: [],
+    channel: seed.channel,
+    amojo: { accounts: new Set(), chats: new Map(), messages: [] },
     // What a small paid plan allows.
     limits: { leads: 100, contacts: 100, users: 20, custom_fields: 200, pipelines: 50, ...seed.limits },
     links: [],
-    tags: { leads: [], contacts: [], companies: [] },
+    tags: { leads: [], contacts: [], companies: [], customers: [] },
+    elementLinks: (seed.elementLinks ?? []).map((one) => ({ ...one })),
+    subscriptions: new Map(Object.entries(seed.subscriptions ?? {}).map(([id, list]) => [Number(id), list])),
     events: [],
     lastId: 1000,
+    drive: createDrive(seed.drive),
   }
 
   // Ids that are given out come after every id of the seed.
@@ -599,33 +746,30 @@ export function createWorld(seed: Seed, now: number): World {
   }
   if (!world.users.has(world.account.current_user_id))
     throw invalid(`no user ${world.account.current_user_id} for the key`)
+  // Before the cards: their fields may hold files.
+  seedFiles(world.drive, seed.drive?.files ?? [], now, world.account.current_user_id)
 
   for (const [index, pipeline] of (seed.pipelines?.length ? seed.pipelines : [{ name: 'Sales' }]).entries())
     addPipeline(world, pipeline, index)
 
-  for (const entity of ENTITY_TYPES) for (const field of PREDEFINED[entity]) addField(world, entity, field)
-  for (const entity of ENTITY_TYPES) for (const field of seed.fields?.[entity] ?? []) addField(world, entity, field)
+  for (const entity of ENTITY_TYPES) {
+    for (const field of [...PREDEFINED[entity], ...(seed.fields?.[entity] ?? [])])
+      world.fields[entity] = addField(world, world.fields[entity], entity, field)
+  }
+  addSetup(world, seed)
 
   for (const [index, reason] of (seed.lossReasons ?? []).entries()) {
     const id = reason.id ?? nextId(world, world.lossReasons)
     world.lossReasons.set(id, { name: `Reason ${id}`, sort: index, created_at: now, updated_at: now, ...reason, id })
   }
 
-  for (const catalog of seed.catalogs ?? []) {
-    const id = catalog.id ?? nextId(world, world.catalogs)
-    world.catalogs.set(id, { name: `List ${id}`, type: 'regular', ...catalog, id })
-  }
-  for (const element of seed.catalogElements ?? []) {
-    const id = element.id ?? nextId(world, world.catalogElements)
-    if (!world.catalogs.has(element.catalog_id)) throw invalid(`element ${id}: no catalog ${element.catalog_id}`)
-    world.catalogElements.set(id, { name: `Element ${id}`, ...element, id })
-  }
   for (const source of seed.sources ?? []) {
     const id = source.id ?? nextId(world, world.sources)
     const pipeline = mainPipeline(world).id
     const client = '00000000-0000-4000-8000-000000000002'
     world.sources.set(id, { name: `Source ${id}`, type: 16, pipeline_id: pipeline, client_uuid: client, ...source, id })
   }
+  seedChannels(world, seed, now)
 
   // Ids of entities without one are written back, so that the links of the seed can name them.
   const entities: Seed = {
@@ -636,6 +780,8 @@ export function createWorld(seed: Seed, now: number): World {
   }
   for (const type of ENTITY_TYPES) for (const record of entities[type] ?? []) addCard(world, type, record, now)
   addSeedLinks(world, entities)
+  /* After the cards: an element or a buyer may name one. */
+  seedStock(world, seed, now)
 
   for (const record of seed.unsorted ?? []) {
     const leadId = record._embedded?.leads[0]?.id
@@ -671,8 +817,9 @@ export function createWorld(seed: Seed, now: number): World {
   for (const task of seed.tasks ?? []) {
     const id = task.id ?? nextId(world, world.tasks)
     if (world.tasks.has(id)) throw invalid(`task ${id} twice`)
-    if (task.entity_id && !world[task.entity_type ?? 'leads'].has(task.entity_id))
-      throw invalid(`task ${id}: no ${task.entity_type ?? 'leads'} ${task.entity_id}`)
+    const kind = task.entity_type ?? 'leads'
+    if (task.entity_id && kind !== 'customers' && !world[kind].has(task.entity_id))
+      throw invalid(`task ${id}: no ${kind} ${task.entity_id}`)
     const created = task.created_at ?? now
     world.tasks.set(id, {
       created_by: 0,
@@ -724,4 +871,61 @@ export function createWorld(seed: Seed, now: number): World {
   }
 
   return world
+}
+
+/** Webhooks, bots, templates of chats, talks and the chats of contacts of a seed. */
+function seedChannels(world: World, seed: Seed, now: number): void {
+  const own = world.account.current_user_id
+  const times = { created_at: now, updated_at: now }
+  for (const hook of seed.webhooks ?? []) {
+    const id = hook.id ?? nextId(world, world.webhooks)
+    world.webhooks.set(id, { settings: ['add_lead'], sort: 1, disabled: false, created_by: own, ...times, ...hook, id })
+  }
+  for (const bot of seed.bots ?? []) {
+    const id = bot.id ?? nextId(world, world.bots)
+    const fresh = { name: `Bot ${id}`, type_functionality: 'regular', active: true, is_favorite: false }
+    world.bots.set(id, { ...fresh, ...bot, id })
+  }
+  for (const template of seed.chatTemplates ?? []) {
+    const id = template.id ?? nextId(world, world.chatTemplates)
+    world.chatTemplates.set(id, {
+      type: 'amocrm',
+      name: `Template ${id}`,
+      content: 'Hello',
+      buttons: [],
+      attachment: null,
+      is_editable: false,
+      external_id: null,
+      waba: {},
+      reviews: [],
+      ...times,
+      ...template,
+      id,
+    })
+  }
+  for (const talk of seed.talks ?? []) {
+    const talk_id = talk.talk_id ?? nextId(world, world.talks)
+    world.talks.set(talk_id, {
+      chat_id: `00000000-0000-4000-8000-${String(talk_id).padStart(12, '0')}`,
+      contact_id: 0,
+      entity_id: null,
+      entity_type: null,
+      status: 'in_work',
+      is_in_work: true,
+      is_read: false,
+      rate: 0,
+      origin: null,
+      source_id: null,
+      ...times,
+      ...talk,
+      talk_id,
+    })
+  }
+  for (const message of seed.talkMessages ?? []) {
+    const id = message.id ?? String(nextId(world, new Set()))
+    const chat_id = world.talks.get(message.talk_id)?.chat_id ?? ''
+    world.talkMessages.push({ chat_id, text: 'Hello', created_at: now, ...message, id })
+  }
+  for (const chat of seed.contactChats ?? [])
+    world.contactChats.push({ ...chat, id: chat.id ?? nextId(world, new Set()) })
 }

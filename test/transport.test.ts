@@ -24,6 +24,10 @@ const LEAD = 'GET /api/v4/leads/{id}'
 const EDIT = 'PATCH /api/v4/leads/{id}'
 const asked = (server: AmoServer, method: string): number =>
   server.requests.filter((request) => request.method === method).length
+/* A refused key is tried on the account before anything is made of the refusal: the paths tell what was asked. */
+const pathsOf = (server: AmoServer): string[] => server.requests.map(({ path }) => path)
+const A_LEAD = '/api/v4/leads/1001'
+const ACCOUNT = '/api/v4/account'
 
 test.each([
   'empty_200',
@@ -36,6 +40,7 @@ test.each([
   'limited',
   'null_200',
   'no_words',
+  'file_not_found',
 ] as const)('a read is asked again after %s', async (trap) => {
   const { amo, server } = await start()
   server.trap(trap, { on: LEAD, times: 1 })
@@ -43,14 +48,21 @@ test.each([
   expect(asked(server, 'GET')).toBe(2)
 })
 
-test.each(['empty_200', 'html', 'broken_json', 'cut_off', 'no_answer', 'unavailable', 'null_200', 'no_words'] as const)(
-  'a read that brings only %s is unavailable, never «nothing found»',
-  async (trap) => {
-    const { amo, server } = await start()
-    server.trap(trap, { on: LEAD })
-    expect((await refusalOf(amo.with({ attempts: 2 }).leads.get(1001))).kind).toBe('unavailable')
-  },
-)
+test.each([
+  'empty_200',
+  'html',
+  'broken_json',
+  'cut_off',
+  'no_answer',
+  'unavailable',
+  'null_200',
+  'no_words',
+  'file_not_found',
+] as const)('a read that brings only %s is unavailable, never «nothing found»', async (trap) => {
+  const { amo, server } = await start()
+  server.trap(trap, { on: LEAD })
+  expect((await refusalOf(amo.with({ attempts: 2 }).leads.get(1001))).kind).toBe('unavailable')
+})
 
 test.each([
   'lost_answer',
@@ -61,6 +73,7 @@ test.each([
   'try_again',
   'null_200',
   'no_words',
+  'file_not_found',
 ] as const)('a write is sent once and its outcome is unknown after %s', async (trap) => {
   const { amo, server } = await start()
   server.trap(trap, { on: EDIT })
@@ -244,6 +257,7 @@ test('a key changed beside us is taken before it is exchanged', async () => {
   server.keys = ['new']
   expect(await amo.leads.get(1001)).toMatchObject({ id: 1001 })
   expect(renewals).toBe(0)
+  expect(pathsOf(server)).toEqual([A_LEAD, A_LEAD])
 })
 
 test('ten requests that meet one dead key renew it once, also through clients made by `with`', async () => {
@@ -261,8 +275,10 @@ test('ten requests that meet one dead key renew it once, also through clients ma
         return key
       },
     },
-    observe: ({ kind }) => {
-      if (kind === 'unauthorized' && ++refusals === 10) setImmediate(allRefused.resolve)
+    observe: ({ kind, operation }) => {
+      if (kind === 'unauthorized' && operation === 'GET /api/v4/account' && ++refusals === 10) {
+        setImmediate(allRefused.resolve)
+      }
     },
   })
   server.keys = ['new']
@@ -280,12 +296,268 @@ test('keys that change beside us are followed twice; a key that is the same is n
   server.keys = ['nobody']
   server.requests.length = 0
   expect((await refusalOf(amo.leads.get(1001))).kind).toBe('unauthorized')
-  expect(server.requests).toHaveLength(3)
+  expect(pathsOf(server)).toEqual([A_LEAD, ACCOUNT, A_LEAD, ACCOUNT, A_LEAD])
 
   const same = await start({ tokens: { get: () => 'old', renew: (stale) => stale } })
   same.server.keys = ['new']
   expect((await refusalOf(same.amo.leads.get(1001))).kind).toBe('unauthorized')
-  expect(same.server.requests).toHaveLength(1)
+  expect(pathsOf(same.server)).toEqual([A_LEAD, ACCOUNT])
+})
+
+test('a request that asks about the key after another has renewed it takes the new one and spends nothing', async () => {
+  const { server } = await start()
+  server.keys = ['new']
+  const late = Promise.withResolvers<void>()
+  const exchanged: string[] = []
+  let key = 'old'
+  let checks = 0
+  const amo = clientOf({
+    tokens: {
+      get: () => key,
+      renew: (stale) => {
+        exchanged.push(stale)
+        key = 'new'
+        return key
+      },
+    },
+    fetch: async (url, init) => {
+      if (url.endsWith(ACCOUNT) && ++checks === 2) await late.promise
+      return server.fetch(url, init)
+    },
+  })
+  const [first, second] = [amo.leads.get(1001), amo.leads.get(1001)]
+  await first
+  late.resolve()
+  expect(await second).toMatchObject({ id: 1001 })
+  expect(exchanged).toEqual(['old'])
+})
+
+test('a method that refuses a good key is forbidden, and nothing is exchanged', async () => {
+  let renewals = 0
+  const renew = () => {
+    renewals += 1
+    return null
+  }
+  const { amo, server } = await start({ tokens: { get: () => 'key', renew } })
+  server.trap('key_refused_here', { on: LEAD })
+  expect(await refusalOf(amo.leads.get(1001))).toMatchObject({
+    kind: 'forbidden',
+    reason: 'the key is good',
+    status: 401,
+  })
+  expect(pathsOf(server)).toEqual([A_LEAD, ACCOUNT, A_LEAD, A_LEAD])
+  /* A method that takes the key at the second try is no fault at all. */
+  const other = await start({ tokens: { get: () => 'key', renew } })
+  other.server.trap('key_refused_here', { on: LEAD, times: 1 })
+  expect(await other.amo.leads.get(1001)).toMatchObject({ id: 1001 })
+  expect(renewals).toBe(0)
+})
+
+test('a key that was good a while ago is not taken for good once the account refuses it', async () => {
+  const { amo, server } = await start({ tokens: { get: () => 'key', renew: () => null } })
+  jest.useFakeTimers()
+  server.trap('key_refused_here', { on: LEAD })
+  expect((await refusalOf(amo.leads.get(1001))).kind).toBe('forbidden')
+  await pass(60_000)
+  server.keys = ['another']
+  expect((await refusalOf(amo.contacts.get(1))).kind).toBe('unauthorized')
+})
+
+test('an address that is not let in: the key and its exchange are refused alike', async () => {
+  const { server } = await start()
+  server.trap('ip_refused')
+  let exchanges = 0
+  const amo = clientOf({
+    fetch: server.fetch,
+    tokens: {
+      get: () => 'key',
+      renew: async () => {
+        exchanges += 1
+        const answer = await server.fetch(`${ORIGIN}/oauth2/access_token`, { method: 'POST', body: '{}' })
+        return answer.ok ? 'new' : null
+      },
+    },
+  })
+  expect((await refusalOf(amo.leads.get(1001))).kind).toBe('unauthorized')
+  expect(exchanges).toBe(1)
+  expect(server.requests.map(({ status }) => status)).toEqual([401, 401, 401])
+})
+
+test('what one method or one switch keeps from a good key is said of it alone', async () => {
+  const { amo, server } = await start()
+  server.trap('admin_only')
+  await expect(amo.directory.person(1)).rejects.toMatchObject({ kind: 'forbidden' })
+  await expect(amo.directory.people()).rejects.toMatchObject({ kind: 'forbidden' })
+  expect(await amo.leads.get(1001)).toMatchObject({ id: 1001 })
+  server.trap('switched_off', { on: 'GET /api/v4/leads', text: 'Invalid filter for current account' })
+  expect(await refusalOf(amo.leads.pages().next())).toMatchObject({
+    kind: 'switched_off',
+    faults: [{ path: 'api_filter', code: 'switched_off' }],
+  })
+  server.trap('switched_off', { on: 'PATCH /api/v4/leads/{id}', status: 422 })
+  expect(await refusalOf(amo.leads.update(1001, { price: 1 }))).toMatchObject({
+    kind: 'switched_off',
+    status: 422,
+    faults: [{ path: 'customers' }],
+  })
+})
+
+test('what is switched off is named by the switch; words that name a wrong value are a wrong value', async () => {
+  const refusal = (status: number, body: object) =>
+    refusalOf(clientOf({ fetch: async () => json(body, status) }).leads.update(1, { price: 1 }))
+  const switches = [
+    [400, { detail: 'Integration needs widget to perform this operation' }, 'widget'],
+    [400, { detail: 'Channel must be linked to your client, please setup channel first' }, 'channel'],
+    [404, { error_type: 'ORIGIN_ACCOUNT_NOT_FOUND', error_code: 404 }, 'channel'],
+    [400, { detail: 'Invalid filter for current account' }, 'api_filter'],
+    [422, { detail: 'Customers disabled' }, 'customers'],
+    [400, { detail: 'Error 425.' }, 'customers'],
+    [400, { detail: 'Error 426.' }, 'customers'],
+    [422, { detail: 'Statuses not available in segments mode' }, 'customers_mode'],
+    [400, { detail: 'Wrong customers mode' }, 'customers_mode'],
+  ] as const
+  for (const [status, body, path] of switches) {
+    expect(await refusal(status, body)).toMatchObject({
+      kind: 'switched_off',
+      faults: [{ path, code: 'switched_off' }],
+    })
+  }
+  expect((await refusal(400, { detail: 'Error 4250.' })).kind).toBe('invalid')
+  expect(await refusal(403, { detail: 'Client UUID mismatch' })).toMatchObject({
+    kind: 'invalid',
+    faults: [{ path: 'task_type_id', code: 'not_ours' }],
+  })
+  expect(await refusal(400, { detail: 'Invalid filter task type' })).toMatchObject({
+    kind: 'invalid',
+    faults: [{ path: 'filter.task_type', code: 'no_such_option' }],
+  })
+})
+
+test('a 403 is the account’s when the account refuses too; what it says is believed for ten seconds', async () => {
+  jest.useFakeTimers()
+  let account = 200
+  let silenced = 0
+  const asking: string[] = []
+  const amo = clientOf({
+    budget: { turn: async () => 0, limited: () => (silenced += 1) },
+    fetch: async (url) => {
+      asking.push(url.slice(ORIGIN.length))
+      return url.endsWith(ACCOUNT) ? json({ detail: 'Forbidden' }, account) : json({ detail: 'Forbidden' }, 403)
+    },
+  })
+  const kindAt = async (id: number) => (await refusalOf(amo.leads.get(id))).kind
+  expect([await kindAt(1), await kindAt(2)]).toEqual(['forbidden', 'forbidden'])
+  expect(asking).toEqual(['/api/v4/leads/1', ACCOUNT, '/api/v4/leads/2'])
+  await pass(10_000)
+  /* A silent account decides nothing. */
+  account = 502
+  expect(await kindAt(3)).toBe('forbidden')
+  expect(silenced).toBe(0)
+  account = 403
+  expect(await refusalOf(amo.leads.get(4))).toMatchObject({ kind: 'blocked', status: 403, retryAfterMs: 900_000 })
+  expect(silenced).toBe(1)
+  expect(asking.slice(-2)).toEqual(['/api/v4/leads/4', ACCOUNT])
+})
+
+test('a refusal that says why asks nothing more, nor does one of an address that takes no key', async () => {
+  const claims = Buffer.from(JSON.stringify({ scopes: ['crm'] })).toString('base64url')
+  const asking: string[] = []
+  const refusedWith = (detail: string) =>
+    clientOf({
+      tokens: { get: () => `head.${claims}.sign` },
+      fetch: async (url) => {
+        asking.push(new URL(url).pathname)
+        return json({ detail }, 403)
+      },
+    })
+  await refusalOf(refusedWith('Invalid scope').leads.get(1))
+  await refusalOf(refusedWith('Entity not found or no rights: 5').leads.get(5))
+  const chats = refusedWith('Forbidden').transport.with({ origin: 'https://amojo.amocrm.ru', sign: () => ({}) })
+  await refusalOf(chats.send('GET /v2/origin/custom/{scope}', { path: { scope: 'a' } }))
+  expect(asking).toEqual(['/api/v4/leads/1', '/api/v4/leads/5', '/v2/origin/custom/a'])
+})
+
+test('the key is tried on the account itself, also when another host of amo has refused it', async () => {
+  const asking: string[] = []
+  const amo = clientOf({
+    fetch: async (url) => {
+      asking.push(url)
+      return url.endsWith(ACCOUNT) ? json({}) : json({ detail: 'x' }, 401)
+    },
+  })
+  const drive = amo.transport.with({ origin: 'https://drive-b.amocrm.ru' })
+  expect((await refusalOf(drive.send('GET /v1.0/files'))).reason).toBe('the key is good')
+  expect(asking.filter((url) => url.endsWith(ACCOUNT))).toEqual([`${ORIGIN}${ACCOUNT}`])
+})
+
+test('asked with the rights of a person: a new card is his; a person amo refuses does not make the key dead', async () => {
+  let renewals = 0
+  const tokens = {
+    get: () => 'key',
+    renew: () => {
+      renewals += 1
+      return null
+    },
+  }
+  const users = [{ id: 1, rights: { is_admin: true } }, { id: 7 }, { id: 8, rights: { is_free: true } }]
+  const { amo, server } = await start({ tokens }, { users })
+  const his = amo.with({ asUser: 7 })
+  const { id } = await his.leads.create({ name: 'New' })
+  expect(await amo.leads.get(id)).toMatchObject({ responsible_user_id: 7, created_by: 0 })
+  expect(await his.call('GET /api/v4/account')).toHaveProperty('current_user_id', 7)
+  /* Nought is nobody to amo. */
+  expect(await amo.with({ asUser: 0 }).call('GET /api/v4/account')).toHaveProperty('current_user_id', 1)
+  for (const asUser of [8, 999]) {
+    expect(await refusalOf(amo.with({ asUser }).leads.get(id))).toMatchObject({
+      kind: 'forbidden',
+      reason: 'the key is good',
+    })
+  }
+  expect(renewals).toBe(0)
+  expect(server.requests.at(-1)?.status).toBe(401)
+})
+
+test('a read somebody waits for is asked anew after 10 and then 20 seconds; a walk and a write get 30', async () => {
+  let arrived = Promise.withResolvers<void>()
+  let signal: AbortSignal | null | undefined
+  const amo = clientOf({
+    fetch: (_url, init) => {
+      const silence = Promise.withResolvers<Response>()
+      signal = init.signal
+      signal?.addEventListener('abort', () => silence.reject(init.signal?.reason))
+      arrived.resolve()
+      return silence.promise
+    },
+  })
+  jest.useFakeTimers()
+  /* How long each attempt is waited for, the pause after it left out. */
+  async function waits(asking: Promise<unknown>, ...limits: number[]) {
+    const refusal = refusalOf(asking)
+    for (const ms of limits) {
+      await arrived.promise
+      arrived = Promise.withResolvers()
+      await pass(ms - 1)
+      expect(signal?.aborted).toBeFalse()
+      await pass(1)
+      expect(signal?.aborted).toBeTrue()
+      await pass(1000)
+    }
+    await refusal
+  }
+  await waits(amo.with({ attempts: 3 }).leads.get(1), 10_000, 20_000, 30_000)
+  await waits(amo.with({ attempts: 1, priority: 'low' }).leads.get(1), 30_000)
+  await waits(amo.leads.update(1, { price: 1 }), 30_000)
+  await waits(amo.with({ attempts: 2, timeoutsMs: [6000] }).leads.get(1), 6000, 6000)
+})
+
+test('what no database takes as a text is taken out of what is read; the same written out stays', async () => {
+  const read = (name: string) =>
+    clientOf({ fetch: async () => new Response(`{"name":"${name}"}`) }).call('GET /api/v4/account')
+  expect(await read(String.raw`a\u0000b`)).toEqual({ name: 'ab' })
+  /* Half of a character, however its number is written. */
+  expect(await read(String.raw`c\uDC00`)).toEqual({ name: 'c\uFFFD' })
+  expect(await read(String.raw`d\ud800`)).toEqual({ name: 'd\uFFFD' })
+  expect(await read(String.raw`\ud83d\ude00 \\u0000`)).toEqual({ name: '😀 \\u0000' })
 })
 
 test('a refused key is exchanged once; when that is not for us or does not help, the answer is unauthorized', async () => {
@@ -312,7 +584,7 @@ test('a refused key is exchanged once; when that is not for us or does not help,
   const reader = await start({ tokens: { get: () => 'old', renew: () => renewal } })
   reader.server.keys = ['new']
   expect((await refusalOf(reader.amo.leads.get(1001))).kind).toBe('unauthorized')
-  expect(asked(reader.server, 'GET')).toBe(1)
+  expect(pathsOf(reader.server)).toEqual([A_LEAD, ACCOUNT])
   /* A refusal of ours is not remembered: the next request asks again. */
   renewal = 'new'
   expect(await reader.amo.leads.get(1001)).toMatchObject({ id: 1001 })
@@ -331,7 +603,9 @@ test('refusals have names: not paid, over the plan, no scope, renamed with the n
   expect((await during('over_plan', () => amo.leads.update(1001, { price: 1 }))).kind).toBe('over_plan')
   expect((await during('over_plan', () => amo.leads.create({ name: 'New' }))).kind).toBe('over_plan')
   expect((await during('over_plan', () => amo.contacts.create({ name: 'New' }))).kind).toBe('over_plan')
-  expect(await during('blocked', () => amo.leads.get(1001))).toMatchObject({ kind: 'forbidden', scopes: undefined })
+  expect(await during('blocked', () => amo.leads.get(1001))).toMatchObject({ kind: 'blocked', scopes: undefined })
+  server.trap('blocked', { on: LEAD, times: 1 })
+  expect(await refusalOf(amo.leads.get(1001))).toMatchObject({ kind: 'forbidden', scopes: undefined })
   expect(await during('invalid_scope', () => amo.leads.get(1001))).toMatchObject({ kind: 'forbidden', scopes: ['crm'] })
   const moved = await during('renamed', () => amo.leads.get(1001))
   expect(moved).toMatchObject({ kind: 'moved', movedTo: 'https://renamed.amocrm.ru' })
@@ -407,7 +681,11 @@ test('an error printed whole shows no key, no address, no query and no phone', a
 })
 
 test('a refusal is called by what has arrived of it', async () => {
-  const save = (answer: Response) => refusalOf(clientOf({ fetch: async () => answer }).leads.update(1, { price: 1 }))
+  /* The account opens to the key: what is refused is the thing alone. */
+  const save = (answer: Response) =>
+    refusalOf(
+      clientOf({ fetch: async (url) => (url.endsWith(ACCOUNT) ? json({}) : answer) }).leads.update(1, { price: 1 }),
+    )
   /* The words of the refusal are lost on the way. */
   const cut = (status: number) =>
     new Response(new ReadableStream({ pull: (body) => body.error(new Error('reset')) }), { status })
@@ -421,6 +699,8 @@ test('a refusal is called by what has arrived of it', async () => {
   }
   expect(await save(json({ detail: 'Invalid scope' }, 403))).toMatchObject({ kind: 'forbidden', scopes: undefined })
   expect((await save(json({ detail: 'Duplicated data', 'validation-errors': {} }, 400))).kind).toBe('duplicate')
+  /* A call to a phone nobody has is told by its number alone. */
+  expect((await save(json({ errors: [{ status: 263, detail: 'Entity not found' }] }, 400))).kind).toBe('not_found')
   const detail = 'This value is too long. It should have 255 characters or less.'
   /* A part in a shape we do not know must not take the others with it. */
   const long = { detail: 5, 'validation-errors': [{ errors: [{ code: 'TooLong', path: 'name', detail }] }] }
@@ -454,12 +734,13 @@ test('a redirect is not followed: it would carry the key to another host', async
 })
 
 test('the present address is asked at the home of the account, believed only if it is amo, within the deadline', async () => {
-  async function movedTo(origin: string, domain?: string) {
+  async function movedTo(origin: string, domain?: string, key = 'key') {
     const homes: string[] = []
     const silence = Promise.withResolvers<Response>()
     const stop = new AbortController()
     const amo = clientOf({
       origin,
+      tokens: { get: () => key },
       fetch: (url, init) => {
         const at = new URL(url)
         if (!at.pathname.startsWith('/oauth2/')) {
@@ -483,6 +764,10 @@ test('the present address is asked at the home of the account, believed only if 
   expect(await movedTo(ORIGIN, 'example.amocrm.ru')).toEqual(['moved', undefined, home])
   const kommo = await movedTo('https://example.kommo.com', 'other.kommo.com')
   expect(kommo).toEqual(['moved', 'https://other.kommo.com', 'https://www.kommo.com'])
+  /* The address may name the wrong zone: the key says whose it is. */
+  const claims = Buffer.from(JSON.stringify({ base_domain: 'amocrm.com' })).toString('base64url')
+  const zoned = await movedTo(ORIGIN, 'example.amocrm.com', `head.${claims}.sign`)
+  expect(zoned).toEqual(['moved', 'https://example.amocrm.com', 'https://www.amocrm.com'])
   expect(await movedTo(ORIGIN)).toEqual(['moved', undefined, home])
 })
 

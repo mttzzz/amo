@@ -15,6 +15,7 @@ import {
   seconds,
 } from './inputs.ts'
 import { type Page, pagesOf } from './pages.ts'
+import { afterWrite, checked } from './requests.ts'
 import { type Incoming, incomingShape } from './shapes.ts'
 import type { Transport } from './transport.ts'
 
@@ -29,20 +30,35 @@ const source = {
   source_uid: text.max(200),
   pipeline_id: id.optional(),
 }
+/* What a request says of its form or call; `leads.createComplex` takes the same. */
+export const formMetadata = z.strictObject({
+  form_id: text.max(50),
+  form_name: text,
+  form_page: text,
+  /** Seconds. */
+  form_sent_at: seconds,
+  ip: z.string().optional(),
+  referer: z.string().optional(),
+})
+export const callMetadata = z.strictObject({
+  from: text,
+  phone: text,
+  /** Seconds. */
+  called_at: seconds,
+  duration: z.int().nonnegative(),
+  /** The recording. */
+  link: z.string(),
+  /** The code of the telephony's widget. */
+  service_code: text,
+  uniq: text,
+  is_call_event_needed: z.boolean().optional(),
+})
 const formShape = z
   .strictObject({
     ...source,
     /** When the visitor sent it, seconds. The same in every repeat: with another moment amo takes it for another request. */
     created_at: seconds,
-    metadata: z.strictObject({
-      form_id: text.max(50),
-      form_name: text,
-      form_page: text,
-      /** Seconds. */
-      form_sent_at: seconds,
-      ip: z.string().optional(),
-      referer: z.string().optional(),
-    }),
+    metadata: formMetadata,
   })
   /* amo compares a new form with those lying there by the names, the sum, the second, `form_id` and the page, and by nothing
      else: two visitors without names within one second would be one to it, and the second one lost. */
@@ -53,26 +69,21 @@ const formShape = z
 const callShape = z.strictObject({
   ...source,
   created_at: seconds.optional(),
-  metadata: z.strictObject({
-    from: text,
-    phone: text,
-    /** Seconds. */
-    called_at: seconds,
-    duration: z.int().nonnegative(),
-    /** The recording. */
-    link: z.string(),
-    /** The code of the telephony's widget. */
-    service_code: text,
-    uniq: text,
-    is_call_event_needed: z.boolean().optional(),
-  }),
+  metadata: callMetadata,
 })
 
 export interface IncomingCards {
-  lead?: LeadInput
+  /** Its stage is that of the incoming requests of `pipeline_id`, so it names neither. */
+  lead?: Omit<LeadInput, 'pipeline_id' | 'status_id'>
   contact?: ContactInput
   company?: CompanyInput
 }
+/* amo drops a pipeline or a stage named inside the deal, and the request lands in the main pipeline. */
+const dealShape = leadInput.omit({ pipeline_id: true, status_id: true })
+const CATEGORIES = ['forms', 'sip', 'mail', 'chats'] as const
+const pagesShape = z.strictObject({ category: z.array(z.enum(CATEGORIES)).readonly().optional() })
+const acceptShape = z.strictObject({ user_id: z.int().nonnegative().optional(), status_id: id.optional() })
+const declineShape = z.strictObject({ user_id: z.int().nonnegative().optional() })
 export type FormInput = z.input<typeof formShape> & IncomingCards
 export type CallInput = z.input<typeof callShape> & IncomingCards
 
@@ -99,7 +110,7 @@ export interface Unsorted {
   /** `null`: accepted, declined, or never been. */
   get: (uid: string) => Promise<Incoming | null>
   /** The newest first. */
-  pages: (options?: { category?: readonly ('forms' | 'sip' | 'mail' | 'chats')[] }) => AsyncGenerator<Page<Incoming>>
+  pages: (options?: { category?: readonly (typeof CATEGORIES)[number][] }) => AsyncGenerator<Page<Incoming>, void, void>
   /** Without a person the owner of the key becomes responsible, without a stage it is the first ordinary one. */
   accept: (uid: string, to?: { user_id?: number; status_id?: number }) => Promise<Accepted>
   /** The deal goes to the bin. */
@@ -129,25 +140,27 @@ const known = ({ uid, _embedded: { leads, contacts } }: Incoming): AddedRequest 
 })
 
 export function createUnsorted(transport: Transport, directory: FieldEncoder): Unsorted {
-  function pages({ category }: { category?: readonly string[] } = {}) {
-    return pagesOf(transport, {
+  async function* pages(options: { category?: readonly (typeof CATEGORIES)[number][] } = {}) {
+    const { category } = checked(LIST, pagesShape, options)
+    yield* pagesOf(transport, {
       operation: LIST,
       key: 'unsorted',
       shape: incomingShape,
       parts: { query: { 'filter[category][]': category, 'order[created_at]': 'desc' } },
-      fits: (request) => category?.includes(request.category) ?? true,
+      fits: (request) => category?.some((one) => one === request.category) ?? true,
     })
   }
 
   /** What amo holds already, looked for among the requests not older than `since`. */
-  async function find(operation: string, category: string, since: number, isIt: (request: Incoming) => boolean) {
+  async function find(operation: string, category: 'forms' | 'sip', since: number, isIt: (one: Incoming) => boolean) {
     for await (const { items, rejected } of pages({ category: [category] })) {
       const found = items.find(isIt)
       if (found) return known(found)
       if (rejected.length > 0 || items.some(({ created_at }) => created_at < since)) break
     }
-    /* Taken by somebody between the two questions, or not to be read: a second one is not the answer. */
-    throw new AmoError('unavailable', { operation, faults: [{ path: 'source_uid', code: 'duplicate' }] })
+    /* Taken by somebody between the two questions, or not to be read. It is there: «unavailable» would have it sent again,
+       and a request that somebody has accepted is no duplicate to amo any more. */
+    throw new AmoError('unknown_outcome', { operation, faults: [{ path: 'source_uid', code: 'duplicate' }] })
   }
 
   async function prepare<T>(
@@ -158,7 +171,7 @@ export function createUnsorted(transport: Transport, directory: FieldEncoder): U
   ) {
     const draft = new Draft(operation, options)
     const request = draft.read(shape, input)
-    const deal = draft.read(leadInput, lead ?? {}, 'lead.')
+    const deal = draft.read(dealShape, lead ?? {}, 'lead.')
     const person = contact && draft.read(contactInput, contact, 'contact.')
     const firm = company && draft.read(companyInput, company, 'company.')
     const [leads, contacts, companies] = await Promise.all([
@@ -190,7 +203,9 @@ export function createUnsorted(transport: Transport, directory: FieldEncoder): U
       const body = await prepare(FORM, formShape, input, options)
       return (
         (await send(FORM, body)) ??
-        find(FORM, 'forms', input.created_at, ({ source_uid }) => source_uid === input.source_uid)
+        afterWrite(FORM, () =>
+          find(FORM, 'forms', input.created_at, ({ source_uid }) => source_uid === input.source_uid),
+        )
       )
     },
     async addCall(input, options) {
@@ -198,12 +213,15 @@ export function createUnsorted(transport: Transport, directory: FieldEncoder): U
       const { phone, called_at } = input.metadata
       return (
         (await send(CALL, body)) ??
-        find(
-          CALL,
-          'sip',
-          Math.min(input.created_at ?? called_at, called_at),
-          ({ source_uid, metadata }) =>
-            source_uid === input.source_uid || (metadata?.phone === phone && Number(metadata.called_at) === called_at),
+        afterWrite(CALL, () =>
+          find(
+            CALL,
+            'sip',
+            Math.min(input.created_at ?? called_at, called_at),
+            ({ source_uid, metadata }) =>
+              source_uid === input.source_uid ||
+              (metadata?.phone === phone && Number(metadata.called_at) === called_at),
+          ),
         )
       )
     },
@@ -213,7 +231,7 @@ export function createUnsorted(transport: Transport, directory: FieldEncoder): U
       return answer.body === null ? null : readBody(incomingShape, GET, answer)
     },
     async accept(uid, to = {}) {
-      const answer = await transport.send(ACCEPT, { path: { uid }, body: to })
+      const answer = await transport.send(ACCEPT, { path: { uid }, body: checked(ACCEPT, acceptShape, to) })
       const { leads, contacts, companies } = readBody(accepted, ACCEPT, answer)._embedded
       return {
         lead_id: leads?.[0]?.id ?? null,
@@ -222,7 +240,8 @@ export function createUnsorted(transport: Transport, directory: FieldEncoder): U
       }
     },
     async decline(uid, by = {}) {
-      readBody(accepted, DECLINE, await transport.send(DECLINE, { path: { uid }, body: by }))
+      const body = checked(DECLINE, declineShape, by)
+      readBody(accepted, DECLINE, await transport.send(DECLINE, { path: { uid }, body }))
     },
   }
 }

@@ -46,7 +46,8 @@ export function sideOf(at: string, bearer: string, pauseMs: number): Side {
       const headers: Record<string, string> = { authorization: `Bearer ${bearer}` }
       if (!isForm) headers['content-type'] = 'application/json'
       if (!path.startsWith('/api/')) headers['x-requested-with'] = 'XMLHttpRequest'
-      const response = await fetch(path.startsWith('https:') ? path : at + path, {
+      /* Drive of the test server is served without TLS. */
+      const response = await fetch(/^https?:/u.test(path) ? path : at + path, {
         method,
         headers,
         ...(body !== undefined && { body: isForm || typeof body === 'string' ? body : JSON.stringify(body) }),

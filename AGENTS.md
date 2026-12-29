@@ -26,4 +26,4 @@ Code, comments, tests, fixtures, documents, `CHANGELOG.md` and commit messages s
 
 ## Release
 
-A tag `vX.Y.Z` with its section in `CHANGELOG.md`; projects take `github:mttzzz/amo#vX.Y.Z`. A push needs the owner's word. When the second project has joined, the version robot of the shared stack raises it.
+A tag `vX.Y.Z` with its section in `CHANGELOG.md`; projects take `github:mttzzz/amo#vX.Y.Z`. A commit is pushed at once, it rolls out nothing; a tag needs the owner's word. When the second project has joined, the version robot of the shared stack raises it.

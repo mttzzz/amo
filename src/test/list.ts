@@ -87,6 +87,10 @@ export function statuses<T>(of: (item: T) => { pipeline_id: number; status_id: n
   }
 }
 
+/* The numbers of a phone's value: an extension or a second number does not hide the first from amo's search. */
+const numbersOf = (value: string) =>
+  [value, ...value.split(/[\p{L},;/|#*\n]+/u)].map((part) => part.replaceAll(/\D/g, ''))
+
 /** A part of the name or of a value; a phone by its digits or their end, of which at most `tail` are compared. */
 export function matches(card: Card, query: string, tail = Number.POSITIVE_INFINITY): boolean {
   const text = query.toLowerCase()
@@ -95,7 +99,7 @@ export function matches(card: Card, query: string, tail = Number.POSITIVE_INFINI
   return (card.custom_fields_values ?? []).some((field) =>
     field.values.some(({ value }) =>
       field.field_code === 'PHONE'
-        ? digits !== '' && String(value).replaceAll(/\D/g, '').endsWith(digits)
+        ? digits !== '' && numbersOf(String(value)).some((number) => number.endsWith(digits))
         : String(value).toLowerCase().includes(text),
     ),
   )
@@ -127,6 +131,8 @@ export interface ListSpec<T> {
   /** Parameters the address reads by itself. */
   params?: string[]
   max?: number
+  /** amo names a next page whenever one asked by `limit` is full, and none without `limit` (elements of lists). */
+  nextWhenFull?: boolean
   /** `_total_items` and `_page_count`, as dictionaries have. */
   totals?: boolean
 }
@@ -180,6 +186,7 @@ export function list<T>(ctx: Ctx, spec: ListSpec<T>): Reply {
     query.set('limit', String(limit))
     return { href: `${ctx.origin}${ctx.path}?${query}` }
   }
+  const hasNext = spec.nextWhenFull ? ctx.query.has('limit') && slice.length === limit : items.length > page * limit
   const totals = spec.totals ? { _total_items: items.length, _page_count: Math.ceil(items.length / limit) } : {}
   return {
     status: 200,
@@ -187,7 +194,7 @@ export function list<T>(ctx: Ctx, spec: ListSpec<T>): Reply {
     json: {
       ...totals,
       _page: page,
-      _links: { self: href(page), next: items.length > page * limit ? href(page + 1) : undefined },
+      _links: { self: href(page), next: hasNext ? href(page + 1) : undefined },
       _embedded: { [key]: slice.map(view) },
     },
   }

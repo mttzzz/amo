@@ -9,6 +9,8 @@ export interface Reply {
   html?: string
   /** The body as it goes to the wire, with `type` as its content type. */
   raw?: string
+  /** A body that is no text: a download. */
+  bytes?: Uint8Array
   type?: string
   headers?: Record<string, string>
   /** The `_embedded` key when `json` is a list. */
@@ -37,8 +39,12 @@ export interface Ctx {
   /** Set by traps: every filter is ignored, or `page` is. */
   noFilters: boolean
   firstPage: boolean
+  /** Set by a trap: the order inside one second is another for every depth of a page. */
+  ties?: number
   /** The account has changed its address. */
   renamed: boolean
+  /** `If-Modified-Since` in seconds, which only the lists of the old API obey. */
+  modifiedSince?: number
 }
 
 export type Handler = (ctx: Ctx) => Reply
@@ -55,6 +61,8 @@ export interface ItemErrors {
 }
 
 export const NO_CONTENT: Reply = { status: 204 }
+/** Taken in, to be done later: 202 with nothing, which says it is a page. */
+export const ACCEPTED: Reply = { status: 202, html: '' }
 
 /** An HTML page where an answer was expected. */
 export const htmlPage = (status: number): Reply => ({
@@ -70,6 +78,7 @@ const TITLES: Record<number, string> = {
   402: 'Payment Required',
   403: 'Forbidden',
   404: 'Not Found',
+  422: 'Unprocessable Entity',
   429: 'Too Many Requests',
   500: 'Internal Server Error',
 }

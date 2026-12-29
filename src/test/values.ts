@@ -1,7 +1,7 @@
 // Custom field values: what amo takes, what it refuses and what it silently changes.
 
 import { fail, isInt, isObject, mistyped, numbered, overlong, type FieldError, type Kind } from './reply.ts'
-import type { CustomField, CustomFieldValue, Enum, FieldValue } from './types.ts'
+import type { CustomField, CustomFieldValue, Drive, Enum, FieldValue } from './types.ts'
 
 /** A character of four bytes: amo's database keeps none. */
 const FOUR_BYTES = /[\u{10000}-\u{10FFFF}]/gu
@@ -47,7 +47,35 @@ function midnight(seconds: number, zone: string): number {
 }
 
 const TEXT_LIMITS: Record<string, number> = { text: 256, textarea: 26_000, url: 2000 }
-const MANY = new Set(['multitext', 'multiselect', 'category', 'smart_address', 'chained_list', 'file'])
+const MANY = new Set(['multitext', 'multiselect', 'category', 'smart_address', 'chained_list', 'items'])
+const FILE_KEYS = new Set(['file_uuid', 'version_uuid', 'file_name', 'file_size'])
+const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i
+
+/** What amo keeps of a value of a field of the type `file`: name, size and the main version it takes from the file itself,
+ *  of a uuid of no file it keeps what was sent. */
+function fileValue(value: Record<string, unknown>, at: string, errors: FieldError[], drive?: Drive) {
+  const strangers = Object.keys(value).filter((key) => !FILE_KEYS.has(key))
+  for (const key of strangers) {
+    errors.push({ code: 'FieldNotExpected', path: `${at}.${key}`, detail: 'This field was not expected.' })
+  }
+  const { file_uuid } = value
+  if (file_uuid === undefined) fail(errors, 'FieldMissing', `${at}.file_uuid`)
+  else if (typeof file_uuid !== 'string' || !UUID.test(file_uuid)) {
+    const code = '51120b12-a2bc-41bf-aa53-cd73daf330d0'
+    errors.push({ code, path: `${at}.file_uuid`, detail: 'This is not a valid UUID.' })
+  }
+  if (strangers.length > 0 || typeof file_uuid !== 'string' || !UUID.test(file_uuid)) return undefined
+  const file = drive?.files.get(file_uuid)
+  const version = file?.versions.find((one) => one.uuid === file.main)
+  // Of a file it does not know amo keeps what was sent, the rest empty.
+  if (!version) return { value: { version_uuid: '', file_name: '', file_size: 0, ...value, is_deleted: false } }
+  const taken = {
+    version_uuid: version.uuid,
+    file_name: version.extension ? `${version.name}.${version.extension}` : version.name,
+    file_size: version.content.byteLength,
+  }
+  return { value: { ...value, ...taken, is_deleted: false } }
+}
 export const ADDRESS_PARTS = ['address_line_1', 'address_line_2', 'city', 'state', 'zip', 'country']
 /** The types whose values say whether amo has computed them. */
 const COMPUTABLE = new Set(
@@ -82,6 +110,7 @@ function parseValue(
   zone: string,
   at: string,
   errors: FieldError[],
+  drive?: Drive,
 ): FieldValue | undefined {
   const { value } = item
   const wrong = (code: 'NotSupportedChoice' | 'FieldMissing', key = 'value') => {
@@ -92,7 +121,9 @@ function parseValue(
     mistyped(errors, `${at}.value`, kind)
     return undefined
   }
-  const option = (matches: (option: Enum) => boolean) => field.enums?.find(matches)
+  /* The options of a category stand in its tree. */
+  const options: readonly Enum[] | null | undefined = field.type === 'category' ? field.nested : field.enums
+  const option = (matches: (option: Enum) => boolean) => options?.find(matches)
 
   switch (field.type) {
     case 'text':
@@ -115,8 +146,10 @@ function parseValue(
     case 'monetary':
     case 'price': {
       if (value === '') return undefined
-      const number = typeof value === 'number' || (typeof value === 'string' && NUMBER.test(value))
-      return number && Number.isFinite(Number(value)) ? { value: String(Number(value)) } : expected('numeric')
+      /* A price takes a comma for a point, a number does not. */
+      const written = field.type === 'price' && typeof value === 'string' ? value.replace(',', '.') : value
+      const number = typeof written === 'number' || (typeof written === 'string' && NUMBER.test(written))
+      return number && Number.isFinite(Number(written)) ? { value: String(Number(written)) } : expected('numeric')
     }
     case 'checkbox':
       if (typeof value !== 'boolean') return expected('bool')
@@ -141,7 +174,7 @@ function parseValue(
       const byId = item.enum_id !== undefined && item.enum_id !== null
       const found = option((one) => (byId ? one.id === item.enum_id : one.value === value))
       if (!found) return wrong('NotSupportedChoice', byId ? 'enum_id' : 'value')
-      return { value: found.value, enum_id: found.id, enum_code: null }
+      return { value: found.value, enum_id: found.id, enum_code: found.code ?? null }
     }
     case 'multitext': {
       // A phone may come as a number and is kept as a string.
@@ -170,6 +203,9 @@ function parseValue(
       if (value === null) return undefined
       if (!isObject(value)) return expected('array')
       return { value: Object.fromEntries(LEGAL_PARTS.map((part) => [part, value[part] ?? null])) }
+    case 'file':
+      if (value === null) return undefined
+      return isObject(value) ? fileValue(value, `${at}.value`, errors, drive) : expected('array')
     default:
       if (value === undefined) return wrong('FieldMissing')
       return value === null || value === '' ? undefined : { value }
@@ -183,6 +219,7 @@ function parseValues(
   zone: string,
   at: string,
   errors: FieldError[],
+  drive?: Drive,
 ): FieldValue[] | undefined {
   if (values === null) return []
   const before = errors.length
@@ -195,7 +232,7 @@ function parseValues(
   for (const [index, item] of values.entries()) {
     if (!isObject(item)) mistyped(errors, `${at}.${index}`, 'array')
     else {
-      const value = parseValue(field, item, zone, `${at}.${index}`, errors)
+      const value = parseValue(field, item, zone, `${at}.${index}`, errors, drive)
       if (value) parsed.push(value)
     }
   }
@@ -217,6 +254,7 @@ export function writeFields(
   input: unknown,
   path: string,
   errors: FieldError[],
+  drive?: Drive,
 ): CustomFieldValue[] | null {
   if (input === undefined || input === null) return current
   if (!Array.isArray(input)) {
@@ -251,7 +289,7 @@ export function writeFields(
   }
   const next = new Map(current?.map((value) => [value.field_id, value]))
   for (const { field, values, at } of named) {
-    const parsed = parseValues(field, values, zone, at, errors)
+    const parsed = parseValues(field, values, zone, at, errors, drive)
     if (!parsed) continue
     if (parsed.length === 0) next.delete(field.id)
     else

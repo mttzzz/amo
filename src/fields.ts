@@ -1,3 +1,6 @@
+import { z } from 'zod'
+
+import { faultsOf } from './answers.ts'
 import type { Fault } from './errors.ts'
 import type { Field, FilledField } from './shapes.ts'
 import { keepable } from './text.ts'
@@ -8,17 +11,113 @@ import { keepable } from './text.ts'
 /** An option of a list goes by its exact text or its id, a phone or mail by its text or with its kind (`MOB`). */
 export type FieldPart = string | number | { enum_id: number } | { value: string; enum_code: string }
 
+/* WHAT ONLY LISTS HAVE, AND THE ADDRESSES OF LEGAL PEOPLE. amo swallows nothing here but an unknown key, which it refuses
+   for some and drops for others: the shapes are strict for all. */
+
+const amoId = z.int().positive()
+/* amo keeps no characters beyond U+FFFF, and a text of nothing but them is empty. */
+const words = z.string().transform(keepable)
+const named = words.pipe(z.string().min(1))
+/* A price of a product is read back as a string. */
+const amount = z.union([z.number(), z.string().regex(/^-?\d+(?:\.\d+)?$/u)])
+
+const itemShape = z.strictObject({
+  description: words.optional(),
+  /** amo takes an item without a price or a quantity and calls it nought: both are asked for. */
+  unit_price: amount,
+  quantity: amount,
+  sku: words.optional(),
+  unit_type: words.optional(),
+  /** amo may turn a percentage into a sum, and says so in `_embedded.warning.message` of the invoice. */
+  discount: z.strictObject({ type: z.enum(['percentage', 'amount']), value: z.number().nonnegative() }).optional(),
+  vat_rate_id: z.int().nonnegative().optional(),
+  /** An element of the list of products; one that is not there is refused. */
+  product_id: amoId.optional(),
+  external_uid: z.string().optional(),
+})
+const linkedShape = z.strictObject({
+  entity_id: amoId,
+  entity_type: z.enum(['contacts', 'companies', 'catalog_elements']),
+  /** Of a link to an element of a list. */
+  catalog_id: amoId.optional(),
+  name: named.optional(),
+})
+/* Of a company or a person: the same words serve the legal address of a card and the payer of an invoice. */
+const requisites = {
+  address: words.optional(),
+  real_address: words.optional(),
+  bank_account_number: words.optional(),
+  director: words.optional(),
+  vat_id: words.optional(),
+  tax_registration_reason_code: words.optional(),
+  kpp: words.optional(),
+  bank_code: words.optional(),
+  unp: words.optional(),
+  bin: words.optional(),
+  egrpou: words.optional(),
+  mfo: words.optional(),
+  oked: words.optional(),
+}
+const legalShape = z.strictObject({
+  name: named,
+  /** 1 private, 2 legal. */
+  entity_type: z.union([z.literal(1), z.literal(2)]).optional(),
+  ...requisites,
+  external_uid: z.string().optional(),
+})
+/* Either a link to a card, whose name and address amo takes and drops yours, or words of one's own. */
+const payerShape = z.union([
+  z.strictObject({ entity_id: amoId, entity_type: z.enum(['contacts', 'companies']), name: named.optional() }),
+  z.strictObject({ name: named, ...requisites, type: z.enum(['legal', 'individual']).optional() }),
+])
+const supplierShape = z.strictObject({ entity_id: amoId })
+/* amo leaves a file without its uuid as it was, without a word. */
+const fileShape = z.strictObject({
+  file_uuid: z.string().min(1),
+  version_uuid: z.string().optional(),
+  file_name: named.optional(),
+  file_size: z.int().nonnegative().optional(),
+})
+const chainedShape = z.strictObject({ catalog_id: amoId, catalog_element_id: amoId })
+
+export type ItemInput = z.input<typeof itemShape>
+export type LinkedEntityInput = z.input<typeof linkedShape>
+export type LegalEntityInput = z.input<typeof legalShape>
+export type PayerInput = z.input<typeof payerShape>
+export type SupplierInput = z.input<typeof supplierShape>
+export type FileInput = z.input<typeof fileShape>
+export type ChainedInput = z.input<typeof chainedShape>
+
 /**
  * A value to write; `null` clears the field. By the type of the field:
  * - texts and links: a string; a number is written as a text;
- * - numbers and sums: a number or a string like `12.50`; a checkbox: a boolean;
+ * - numbers, sums and prices of products: a number or a string like `12.50`; a checkbox: a boolean;
  * - a date and a birthday: `2026-12-31`, that very day in an account anywhere from Hawaii to New Zealand;
  * - date and time: a `Date` or a string with an offset, `2026-12-31T10:00:00+03:00`;
- * - a list: an option; several options, phones, mails: one or an array, **which replaces all there were**;
+ * - a list, a category of products: an option; several options, phones, mails: one or an array, **which replaces all
+ *   there were**;
  * - an address by parts: an array of `{ value, enum_code: 'city' }`, which replaces all parts;
- * - any other type: an array of `{ value: … }` in amo's own words, sent as it is.
+ * - the items of an invoice (`ItemInput`): one or an array, which replaces all there were;
+ * - a link (`LinkedEntityInput`), a payer, a supplier, a legal address, a file: one object;
+ * - catalogs chained to a deal or a buyer (`ChainedInput`): one or an array of five at most;
+ * - any other type, and every type above that takes objects: an array of `{ value: … }` in amo's own words, sent as it is.
  */
-export type FieldInput = null | boolean | Date | FieldPart | readonly FieldPart[] | readonly { value: unknown }[]
+export type FieldInput =
+  | null
+  | boolean
+  | Date
+  | FieldPart
+  | ItemInput
+  | LinkedEntityInput
+  | PayerInput
+  | SupplierInput
+  | LegalEntityInput
+  | FileInput
+  | ChainedInput
+  | readonly FieldPart[]
+  | readonly ItemInput[]
+  | readonly ChainedInput[]
+  | readonly { value: unknown }[]
 
 /** By the id of the field or its code (`UTM_SOURCE`, `PHONE`). */
 export type FieldInputs = Readonly<Record<number | string, FieldInput>>
@@ -37,11 +136,16 @@ export type FieldProblem =
   | 'wrong_kind'
   | 'too_long'
   | 'no_such_option'
+  /** Two options of a category have this text: give the `enum_id`. */
+  | 'ambiguous'
+  | 'too_many'
 
 interface EncodedValue {
   value?: unknown
   enum_id?: number
   enum_code?: string
+  catalog_id?: number
+  catalog_element_id?: number
 }
 
 export interface EncodedField {
@@ -63,11 +167,14 @@ const TEXTS: ReadonlySet<string> = new Set(['text', 'url', 'textarea', 'streetad
 class Problem extends Error {
   readonly code: FieldProblem
   readonly max: number | undefined
+  /** Where in the value, after the name of the field: `.0.discount.type`. */
+  readonly at: string
 
-  constructor(code: FieldProblem, max?: number) {
+  constructor(code: FieldProblem, max?: number, at = '') {
     super(code)
     this.code = code
     this.max = max
+    this.at = at
   }
 }
 
@@ -112,13 +219,38 @@ function moment(input: unknown): number {
   return Math.floor(time / 1000)
 }
 
-function option({ enums }: Field, input: unknown): EncodedValue {
+function option(options: Field['enums'] | Field['nested'], input: unknown): EncodedValue {
   if (input === '') throw new Problem('empty')
   const byId = typeof input === 'object' && input !== null && 'enum_id' in input
   if (!byId && typeof input !== 'string') throw new Problem('wrong_kind')
-  const found = enums?.find(({ id, value }) => (byId ? id === input.enum_id : value === input))
+  const [found, other] = options?.filter(({ id, value }) => (byId ? id === input.enum_id : value === input)) ?? []
   if (!found) throw new Problem('no_such_option')
+  /* Categories under different parents may bear one name. */
+  if (other) throw new Problem('ambiguous')
   return { enum_id: found.id }
+}
+
+/** `{ value }` around an object of amo's own shape. */
+function object<T>(shape: z.ZodType<T>, input: unknown, at = ''): T {
+  const parsed = shape.safeParse(input)
+  if (parsed.success) return parsed.data
+  const [fault] = faultsOf(parsed.error)
+  throw new Problem('wrong_kind', undefined, fault?.path ? `${at}.${fault.path}` : at)
+}
+
+/* Whoever writes amo's own words is not second-guessed. */
+const isRaw = (input: unknown): input is readonly { value: unknown }[] =>
+  Array.isArray(input) &&
+  input.length > 0 &&
+  input.every((part) => typeof part === 'object' && part !== null && 'value' in part)
+
+/* What has one object as its value. */
+const OBJECTS: Readonly<Record<string, z.ZodType<object>>> = {
+  linked_entity: linkedShape,
+  payer: payerShape,
+  supplier: supplierShape,
+  legal_entity: legalShape,
+  file: fileShape,
 }
 
 /* A phone, a mail, a part of an address. */
@@ -141,9 +273,22 @@ function several(input: unknown): readonly unknown[] {
 
 function encode(field: Field, input: unknown, options: WriteOptions): EncodedValue[] {
   if (TEXTS.has(field.type)) return [{ value: text(field, input, options) }]
+  const shape = OBJECTS[field.type]
+  if (shape) return isRaw(input) ? [...input] : [{ value: object(shape, input) }]
   switch (field.type) {
+    case 'items':
+      if (isRaw(input)) return [...input]
+      return several(input).map((part, place) => ({ value: object(itemShape, part, `.${place}`) }))
+    case 'chained_list': {
+      const chains = several(input)
+      if (chains.length > 5) throw new Problem('too_many', 5)
+      return chains.map((part, place) => object(chainedShape, part, `.${place}`))
+    }
+    case 'category':
+      return [option(field.nested, input)]
     case 'numeric':
     case 'monetary':
+    case 'price':
       return [{ value: number(input) }]
     case 'checkbox':
       if (typeof input !== 'boolean') throw new Problem('wrong_kind')
@@ -155,9 +300,9 @@ function encode(field: Field, input: unknown, options: WriteOptions): EncodedVal
       return [{ value: moment(input) }]
     case 'select':
     case 'radiobutton':
-      return [option(field, input)]
+      return [option(field.enums, input)]
     case 'multiselect':
-      return several(input).map((part) => option(field, part))
+      return several(input).map((part) => option(field.enums, part))
     case 'multitext':
       return several(input).map((part) => labelled(field, part, 'WORK'))
     case 'smart_address':
@@ -188,7 +333,7 @@ export function encodeFields(fields: readonly Field[], inputs: FieldInputs, opti
       accepted[key] = TEXTS.has(field.type) && typeof kept?.value === 'string' ? kept.value : input
     } catch (error) {
       if (!(error instanceof Problem)) throw error
-      problems.push({ field: key, path: `fields.${key}`, code: error.code, max: error.max })
+      problems.push({ field: key, path: `fields.${key}${error.at}`, code: error.code, max: error.max })
     }
   }
   return { encoded, accepted, problems }

@@ -9,15 +9,30 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - Unknown filters, orders and values of `with` are ignored in silence, the answer is 200. So is the header `If-Modified-Since`. Tasks do filter by `filter[complete_till][from|to]`, which the reference does not tell.
 - `filter[id]=1`, `filter[id][]=1` and `filter[id][0]=1` mean the same for deals; so do `filter[uid]` and `filter[uid][]` for incoming requests.
 - `limit` above 250 and `limit=0` are no error.
-- **Borders of a time filter differ.** Deals keep fractions of a second: a deal changed in second T is found by `[T, T+1]` and not by `[T, T]` or `[T-1, T]`. Notes and tasks compare strictly: only `[T-1, T+1]` finds it. Events are as deals.
-- `query` finds a phone by its digits in any spelling and by its end (`290000001`), but not with another prefix (`80290000001` does not find `+375290000001`). Two or three characters find nothing.
+- **Borders of a time filter differ.** Deals keep fractions of a second: a deal changed in second T is found by `[T, T+1]` and not by `[T, T]` or `[T-1, T]`. Notes and tasks compare strictly: only `[T-1, T+1]` finds it. Events are as deals, but not steadily (see Events).
+- **`order[id]` is obeyed** by the lists of deals, contacts, companies, tasks and notes, beside a filter by time and with `filter[statuses]` too. A page of notes ordered by `updated_at` takes four times as long as by `id` (0.8 s against 0.2 s).
+- **A deleted deal takes its tasks and notes with it**: they leave the lists, 204 by their ids too, each told by `task_deleted` or `common_note_deleted`. A restore brings them back with no event of their own, only `lead_restored`: open tasks and notes as changed at that moment, **a completed task with its old `updated_at`**.
+- `query` finds a phone by its digits in any spelling and by its end (`290000001`), but not with another prefix (`80290000001` does not find `+375290000001`); seven digits find one kept with an extension, two numbers in one value, or eight digits alone. One or two characters find nothing, letters and digits alike, three do.
 - **A list of deals leaves out those among the incoming requests**, also with `query`, `filter[pipeline_id]` and `filter[responsible_user_id][]=0`. They come only when asked for by `filter[id]` or by `filter[statuses]` with the incoming stage. Contacts and companies of incoming requests are in their lists, and `with=leads` of a contact names the incoming deal.
 - A deal in the incoming stage has `responsible_user_id: 0`, `group_id: -1`; its contact has `is_unsorted: true`.
+- The list of incoming requests comes newest first whatever order is asked, and ignores `filter[created_at]` and `filter[updated_at]`.
 - `_embedded.leads` of a company may name one deal twice.
 - `GET /account`: `created_at` and `updated_at` are the moment of the question.
 - `with=only_deleted` gives the bin; its deals have `null` for name, price, stage and times except `updated_at`.
 - What a key has written stands under `created_by: 0`, like the work of a robot.
 - Values of number fields come back as strings (`"12.5"`), dates as seconds, a switched-off checkbox as no field at all.
+
+## Lists of deals, contacts and companies
+
+- **Filtering by custom fields is a paid package** (`GET /account?with=is_api_filter_enabled`). Without it: 400 «Invalid filter for current account». Everything else (`id`, `name`, `price`, `statuses`, `pipeline_id`, `created_by`, `updated_by`, `responsible_user_id`, the ranges of times) filters with and without it. `filter[loss_reason_id]` is ignored.
+- `filter[name]` is the whole name, whatever its case; a part finds nothing.
+- Borders of time: with the package `[T,T]` finds a card of second T, without it only `[T,T+1]`.
+- `order[created_at]` orders deals only; contacts and companies ignore it.
+- **amo's own page filters by custom fields for free** (`POST /ajax/leads/list/`, `/ajax/contacts/list/contacts/`, `/ajax/contacts/list/companies/`, form `useFilter=y&filter[cf][<id>]=…`, `ELEMENT_COUNT` to 500 at least, `PAGEN_1`); a key opens it. A text is the whole value in any case, `[]` any of several. A number only by `[from]`/`[to]` (bare and `[]` are ignored, a lone bound `0` too). A date by `[from]`/`[to]` as `2026-12-31`, `31.12.2026` or `12/31/2026`, days of the account; a birthday by day and month of any year. A checkbox `Y` or `N`. Options by `[]` ids. What it does not understand it ignores. `filter[pipe][<pipeline>][]` names stages; without it closed deals are left out and incoming ones are in. Its `pagination.total` stays 1 when only stages are filtered. `/ajax/companies/list/` redirects, `/ajax/contacts/list/` mixes contacts and companies.
+- `with=only_deleted`: a deal keeps its id, `updated_at`, `updated_by`; a contact or company only its id. Filters by id, name and `updated_at` work on the bin.
+- `with=source` adds `_embedded.source` only to a deal that has one; `with=catalog_elements` gives `{ id, metadata: { quantity, catalog_id, price_id } }`; `with=customers` gives `[]` in an account without buyers.
+- amo's page lists of contacts and companies show those of incoming requests too.
+- The spaces around a name and around a text are not kept.
 
 ## Writing
 
@@ -31,15 +46,34 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - **Dates**: seconds or `2026-12-31T00:00:00+03:00`; `2026-12-31`, `31.12.2026` and seconds in a string are refused. A date and a birthday are cut to midnight **in the time zone of the account**: 22:00 UTC of the 31st becomes the 1st in Moscow.
 - A link that is none gets `http://` in front and is taken.
 - **Characters beyond U+FFFF (emoji like 😀; ✅ and € are not among them) are not kept.** Tags, texts, notes, tasks and names of contacts lose the character. **The name of a deal, `first_name`, `last_name`, phones and tracking fields (`UTM_…`) lose everything after it as well.** Nothing left of the name of a deal makes it «Сделка #…».
-- The text of an ordinary note comes back with `&amp;`, `&lt;`, `&gt;`; those of service messages and sms do not, neither do a field and a name.
+- The text of an ordinary note and of a key action comes back with `&amp;`, `&lt;`, `&gt;`, `&quot;`; those of the other types of notes do not, neither do a field and a name.
 - An option goes by its exact text or by `enum_id`; another case of letters is another text.
 - **A PATCH of phones, mails or several options replaces them all.** A phone may be any text; without `enum_code` it is `WORK`.
 - `_embedded.tags` in a PATCH replaces all tags, `tags_to_add` and `tags_to_delete` do what they say. A tag with commas is one tag. Creation takes `tags_to_add` too.
 - An address by parts (`smart_address`): each value needs its `enum_code`, and a write replaces all parts.
-- PATCH of a deal that does not exist: 400 `{ errors: { "1": "Lead not found" } }`, not 404; of a company the same with «Contact not found», of a task «Error 282.». A note for such a deal: 400 «Error 226», a task for it: 400 «Код ошибки 237».
+- PATCH of a deal that does not exist: 400 `{ errors: { "1": "Lead not found" } }`, not 404; of a company the same with «Contact not found», of a task «Error 282.». A new note for such a deal: 400 «Error 226», a task for it: 400 «Код ошибки 237».
 - **A deal created with a contact that does not exist is created without it**, 200. A link to it is 400 «Invalid request».
-- `POST /leads/complex` takes one contact and one company; `request_id` comes back as a list.
+- **A PATCH of several with an id that is not there writes the others all the same** and answers 400 `{ errors: { id: … } }`; a wrong value (`validation-errors`) writes none. One id twice: the last wins, answered once. An element with only its id counts as a write.
+- **250 at most in one request** («Request data should contain 250 elements or less»). 250 closed deals: 8 s to create, 4 s to change; 50: 2 s and 1 s; 50 contacts or companies 1 to 3 s; 50 complex 4 s.
+- **A PATCH of `first_name` alone empties `last_name`** and the reverse; `null` is refused, `""` empties. Another `name` empties both parts; beside parts it is ignored.
+- `POST /leads/complex` takes one contact and one company, 50 deals, 40 fields each; `request_id` comes back as a list. **Of several deals amo's `contact_id` is true only of those with a new contact**: the others repeat the last new one before them, or the one the last element names by id. A `company_id` of a company that was there is `null`. `_embedded.metadata` (`forms` wants `form_id`, `form_name`, `form_page`, `form_sent_at`; `sip`) makes an incoming request, whatever the stage named. `_embedded.source.external_id` nobody has is ignored.
+- Control of duplicates switched on for every source of a pipeline merged nothing for a key (four tries, the same phone): `merged` was always `false`.
 - `POST /calls` for a phone nobody has: 400 with `errors: [{ status: 263, detail: 'Entity not found' }]`.
+
+## Links
+
+- **Linking several writes what it can and then says 400 «Invalid request»** (a card or element that is not there, a list the element is not of, no `catalog_id`); a wrong shape (`validation-errors`: quantity not above 0, unknown key of `metadata`, `price_id`) writes nothing. Unlinking answers 204 to what is not tied or not there, to a card that is not there too.
+- **Unlinking an element without its `catalog_id` answers 204 and unties nothing.**
+- Linking an element again replaces its quantity. A fraction is kept, the answer to the link cuts it off.
+- `GET /{kind}/{id}/links` of a card that is not there is an empty list; it has no pages. `filter[to_entity_type]` counts only with `filter[to_entity_id]`, an element is then found only with `filter[to_catalog_id]` too.
+- `GET /{kind}/links`: 50 ids (51: 400 «Entity id filter too large», no id: 400), and **one missing, deleted or foreign id empties the whole answer**.
+- Linking 250 ties at once; the second company of a deal takes the place of the first.
+- `ajax/v1/links/set/` sets quantities as `link` does, as fast (0.23 s), and takes 0. `/api/v2/links` answers «Код ошибки 222» to every form tried; `/private/api/v2/json/links/set` works.
+
+## Tags
+
+- Deals and buyers have their own lists; **contacts and companies share one**. Colours (23 fixed ones) are of deals only.
+- `POST /{kind}/tags` answers a tag that is there as it is (the colour given is not looked at), one name twice once, an empty name is taken, a name is cut at 255 and at a character beyond U+FFFF. `filter[name]` is one whole name in any case (with brackets it finds nothing), `query` a part of it.
 
 ## Incoming requests
 
@@ -57,10 +91,185 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 
 - A bad key: 401 `application/problem+json`. **An address without an account (renamed, or `.com` for `.ru`) is also 401**, but with an empty `text/html` and the header `x-error: Account not found`.
 - `GET https://www.amocrm.ru/oauth2/account/subdomain` with the key tells the present address: `{ id, subdomain, domain, top_level_domain }`. The reference calls it outdated; its successor wants the refresh key.
+- `x-context-user-id` with an administrator's key: what is asked is asked with that person's rights, and a new card gets them for its responsible person; its author stays `created_by: 0`. 0, nothing or no number are ignored; an id amo does not know is 401.
+
+- **A refused key says nothing of the account.** amo answers 401 to one method while others take the same key, 401 to every request from an address the administrator does not let in, 403 to everything for a while after too many requests. The library asks `GET /account` before it draws a conclusion.
+
+## The exchange of keys
+
+- A refusal is told apart by `hint` only, the code and the title are the same for different causes. Of a refresh key: «Token has been revoked» (the integration is switched off, or has a new secret), «Invalid exchange access token» (the key after this one has been exchanged), «Cannot decrypt the refresh token» (no key at all). Of a code: «Authorization code has been revoked» (used, or a newer one was given out). Of ourselves: «Check the `client_id` parameter», «Check the `client_secret` parameter», «Redirect URI is not associated with client».
+- **A spent refresh key works again**: amo gives one more pair for it, twelve minutes later too, until the refresh key of the next pair has been exchanged. Both pairs live, and either continues.
+- The former access key dies with the exchange, at once. A long-lived key lives beside it; a new secret or switching the integration off kills it.
+- `DELETE /api/v4/widgets/{code}` switches the widget off and leaves the keys alive; the button «Отключить» of the page kills them.
+- A refresh does not look at the secret, nor asks for `redirect_uri`; a wrong `redirect_uri` is 401 without a hint. A request amo has refused does not use up a code.
+- **At a wrong address:** no such account 404 `AccountNotFound`; another account 401 without a hint; the same name in the other zone 401 «Token has been revoked» of a living key.
+- `GET https://{api_domain}/oauth2/account/current/subdomain` with `X-Refresh-Token` tells the present address; `api_domain` stands in the claims of the access key. At the account's own host it is 404. A spent or dead key: 401.
+
+## Files (amo Drive)
+
+- Drive is another host: `drive_url` of `GET /account?with=drive_url`. Links and upload addresses may name another host of Drive than that. **Its requests do not count into the seven a second of the API** (20 to Drive and 6 to the API within 0.6 s: all 200), and no limit of its own has been met.
+- A refusal of Drive is `{ title, status, detail, code, trace_id }` as `application/json`: 203 not found, 206 conflict (409), 208 quota (402), 212 file too large, 213 no such file for a new version, 100 and 102 a wrong request.
+- **Without the right `files`** Drive answers 401 «An access token is required» to everything, `…/{id}/files` of the API 403 «Invalid scope»; download links and `GET /api/v4/files/{uuid}/links` work. A right added to an integration does not reach authorizations that are there. `DELETE` is taken without `files_delete`.
+- A session needs neither a name nor a size; an empty file is then refused at its part (409 «no data provided»). Parts go to `…/upload/<token>` (not `/v1.0/sessions/upload/…` of the reference) without a key: 202 `{ next_url, session_id }`, the last 200 with the file and its `session_id`, which no later answer has.
+- **A part sent twice is appended again**: the file fills up and is finished with doubled bytes, 200. Any part after the last is 409 «file size is greater than declared in start», a part above `max_part_size` 409, a token nobody has given 500. **So the last part alone may go again**: when it had arrived it is refused with that 409 and nothing is appended, also for a new version.
+- `created_at` and `updated_at` of the answer to an upload are often a second behind those the file is kept with (6 of 12).
+- Drive takes uuids in capitals, as do `…/links` of the API and a `DELETE` of card files; a `PUT` in capitals is accepted and ties nothing, a field of the type `file` keeps such a uuid as one it does not know.
+- A name is divided at its last dot; `name` holds no extension. An upload keeps emoji and 300 characters, a PATCH takes 256. A PATCH of the name with the extension doubles it.
+- A new version (`file_uuid` of a session) gives the file its name and extension. `PATCH { version_uuid }`: an unknown one is 404, one of another file 500, together with `name` 400; `{}` and an unknown key are 400.
+- **Filters of the list:** only `filter[uuid]=a,b` (with brackets it is ignored: every file comes); `name` is the whole name with the extension, case and all; `term` a part of the name; `extensions[]` in any case of letters, without brackets ignored; `size` with both ends, `to=0` ignored; `date` without a type goes by `created_at`, an unknown type is 400, an unknown `date_preset` ignored, both ends of `date` are included; `deleted` with any value, 0 too, gives the bin. Unknown filters are ignored. Latest first, no order. Without `limit` 50, above 250 too.
+- `DELETE /v1.0/files` of a file that is not there or is deleted already: 204 without a word. An empty list is 400, and so are 501 files at once (500 are taken; one named 501 times is one). Restoring answers 200 with those that were in the bin, with the same limit.
+- A download link gives the bytes for a minute after the upload, then 301 to a storage (`Cache-Control: no-store`) whose address lives 48 hours. A deleted or unknown file: 404. Every link, a preview's too, answers with `content-disposition: attachment`.
+- The quota does not stop the key of an integration; a person's token gets 402 «Upload limit exceeded». `files/stats` takes the filters of the list, `used` counts of each file its main version only.
+- **Files of cards:** `PUT` and `DELETE` answer 202 and are done at once. A uuid of no file is accepted and tied to nothing; a file that is not yet tied, named twice in one `PUT`, is 500 and nothing is tied. A file in the bin is hidden from its cards and comes back with its ties on restore, **but a `PUT` of it while it lies there takes its tie away for good**. `GET` gives the latest tie first, `before_id` excludes, `limit=0` gives one.
+- `GET /api/v4/files/links?uuid[]=…` (in no reference): the cards of up to 200 files, those without cards left out; 201 are 400, `uuid=a,b` finds nothing.
+- **A field of the type `file`** takes exactly one `{ value: { file_uuid } }`: name, size and main version amo takes from the file and ignores what is written there, another version too. Of a uuid of no file it keeps what was sent, 200. Read back with `is_deleted`. Over a value it holds, a uuid it does not know keeps the name and size of the one before. Seen once: the first value of a file was kept with an empty name and size 0; written again it was whole.
+
+## Sources and buttons
+
+- Only an integration with a widget may make sources (400 «Integration needs widget to perform this operation»); it sees its own alone, not «API», a button's or an online chat's. 50 at most in one write; the list has no pages.
+- **A removed source comes back**: a POST with its `external_id` revives it with the old id and the **old name**, while the answer shows the new one; `default` and `services` are those of the new request. A PATCH of the name holds.
+- `external_id` (40 printable ASCII at most) is unique (`SourceAlreadyExists`) and cannot be changed: a PATCH of it is ignored. `name` 128 at most. An `origin_code` amo does not know is 400 «Origin code … not found». `services[].pages` is required, unknown keys of `params` are refused.
+- A PATCH or DELETE of several with one unknown id writes nothing (400 «Invalid request items», told by the place). The same id twice: the last one wins. A single missing one is 404 «id not found: N», read it is 204.
+- A button for a site is accepted with 202; without domains only with `is_used_in_app`. Its source blocks the removal of the pipeline (422), and **the API cannot remove a button**: only `POST /ajax/settings/pipeline/sources/delete` (`request[id]`, a form). `…/online_chat` adds another source. A missing button is 404 «Source not found».
+
+## Bots
+
+- **A run of a switched off bot is 202 and nothing happens.** A missing bot is 404 «Bots not found: N», a missing card 403 «Entity not found or no rights: …», naming every card of the request. A card or a bot that is not there starts nothing of the request; 100 at most.
+- On a contact without a chat `/api/v4` answers 500 «Something went wrong», `/api/v2/salesbot/run` 202 `{ success: false }`. A deal needs no chat. **In one request with a deal the deal's bot runs all the same**, under both answers, in either order.
+- `stop` is of deals only; a missing bot is 400 «Invalid bot ID». `continue` with nobody waiting: 404 «There is no continue record with id: N».
+- A bot can be made and removed by `POST` and `DELETE /ajax/v2/salesbot/` (JSON `{ salesbot: [{ id: 0, name, text, positions: '[]' }] }`; a list of ids) and switched off by `PATCH /ajax/v4/bots/`: a real run can be tried on a deal of one's own, writing to nobody.
+- Not seen by ourselves: the token a bot sends to a widget's block is signed HS512 with the client's secret (a page's token is HS256); what `continue` answers when somebody waits.
+
+## Chat templates
+
+- **Removing a missing one is 500** «Failed to delete templates»; of several with a missing one 400, nothing removed. A change of several is all or nothing too, the missing ids told in words.
+- A review of a template with no WhatsApp Business source is 200 with an empty list.
+- `buttons` cannot be emptied (`TooFew`), `null` leaves them; `external_id` may be shared and cannot be cleared; `attachment: null` removes it; its uuid is not checked; a removed template takes its file in Drive with it. Emoji are kept. `name` 255 at most.
+- 50 a page. With `filter[external_id]` the oldest come first, without it the newest; no other filter works. A list and a creation name every `waba_*` field, one template alone does not.
+
+## Talks and chats
+
+- A missing talk is 404; `/talks/{id}/messages` is 403 «Invalid scope» for whoever has no channel, before the talk is looked for. `/contacts/chats` without a channel: 400 «Channel must be linked to your client, please setup channel first».
+- Not seen by ourselves (code running against amo): `filter[entity_id][]` is ignored and gives every talk, the single form works; 25 `talk_id` at once are known to pass; the list has no `_links` or `_page`, `_total_items` is the size of the page; old talks have `origin: null`.
+
+## Short links
+
+- Two for one address are two different links. 251 in one request is 413. A contact that is not there: 400 `errors.contacts_not_found`, **a list when the missing ones stand first, else an object by their places**; nothing is made. An address that is none, or not of the web (`mailto:`, `ftp:`, `tg:`): `errors.incorrect_url`.
+
+## Webhook subscriptions
+
+- One per address: **the case of letters does not count, a slash at the end makes another**. A repeated POST replaces the events and keeps `sort` unless given. The answer to a POST writes `settings` as `{ "add_lead": 1 }`, the list as a list, sorted.
+- `disabled` cannot be sent. `localhost` and `127.0.0.1` are refused. The events are 36 and `add_catalog_{id}`, `update_catalog_{id}`, `delete_catalog_{id}`. `limit` and `page` are ignored; an empty list is 200, not 204. Removing a missing one is 404 «Webhook not found».
+- Not seen by ourselves: amo switches a silent address off (over 100 bad answers in two hours, says the reference), and a repeated POST need not switch it on again: delete, then make anew. 100 at most.
+
+## Notes
+
+- **Types a key writes**: `common`, `call_in`, `call_out`, `service_message`, `extended_service_message`, `message_cashier`, `geolocation`, `sms_in`, `sms_out`, `attachment`, `dropbox_attachment`, `site_visit`, `link_followed`, `targeting_in`, `targeting_out` (`service: facebook` only), `invoice_paid`, `key_action_completed`, `ai_result`. `zoom_meeting` is known too (`conference.duration`, `recordings[].type`), but no note of it was accepted («conference fields is invalid»). Refused: `mail_message`, `amomail_message`, `lead_created`, `lead_auto_created`, `lead_status_changed`, `contact_created`, `company_created`, `task_result`, `chat_message`, `entity_merged`.
+- A param a type does not take refuses the note (`FieldNotExpected`), unlike an unknown key of the note. An empty text is `NotBlank` and `TooShort` at once.
+- `attachment` demands `file_uuid`, `version_uuid` (the reference calls it optional) and `file_name`, checks neither of the first two, and ties the file to the card. `key_action_completed` takes `name` and gives back `text`; `call_responsible` is never given back.
+- A note asked by the address of another kind of card is 204.
+- **A change replaces `params` whole** and may change the type. amo demands the card of the note and does not look at it: the answer repeats what it was told, the note stays. The author and the moment of creation stay. A missing note: 400 «Код ошибки 225».
+- **Only a `common` note is pinned**: `pin` of another, or of a missing one, is 404. `with=is_pinned` tells.
+- `filter[entity_id]` takes the place of the card of the path. One type amo does not know in `filter[note_type]` and it filters by none. A `to` without a `from` is ignored, `from=0` finds nothing.
+- **New notes for several cards, one of which is not there: the others are written**, and the answer is 400 «Error 226» naming the places that were not (`errors`: a list when they stand first, else an object by place), with no id of the written ones. A wrong value writes none.
+- A text keeps `U+0000`: a database may refuse it.
+- The list of the notes of all buyers never answers with any filter (not seen by ourselves; in an account with two buyers it did, in 1.2 s). The list of a kind of cards gives every type a key writes.
+
+## Tasks
+
+- A task needs no card. A card's id without its kind is 400 «Код ошибки 235»; a kind without an id gives a task with no card. **The card is checked when a task is made, never after**: a change moves it to a card that is not there.
+- A result completes a task whatever is said beside it; `is_completed: false` takes it away. Every result written is an event `task_result_added`, of a completed task too.
+- **A result for a completed task within the second of its last change: 400 «Task not modified»**, nothing written. A change that changes nothing is otherwise 200 and leaves `updated_at`; a kind without an id within that second can be «not modified» too.
+- **A PATCH of several leaves the missing out of a 200** without a word; when all are missing, 400 «Error 282.». One task twice is written once, the later words over the earlier, answered with the first place.
+- `filter[responsible_user_id]` of a person not in the account is ignored: everybody's tasks. A `filter[task_type]` amo does not know refuses the list («Invalid filter task type»). Unlike notes, tasks take a `to` without a `from`. `filter[entity_id]` takes 300 ids.
+- Not seen by ourselves: a type the account itself lists without a name is refused in the filter too; a change of the responsible person of many at once leaves a task's `updated_at`.
+
+## Calls
+
+- `POST /calls` chooses the card: of a company before a contact, the newest among several; its deal when exactly one is open. The number is looked for as written and, being digits, among the digits of the stored ones, by its end too; another prefix does not match. `phone` is 5 to 64 characters, `call_status` any number (a note takes 1 to 7), an unknown key is refused.
+- The same `uniq` twice is two calls. Nobody has any of the phones: 400 with `errors` (263, by `request_id`) and no calls; some: 200 with both. A contact made seconds before may not be found yet (not seen by ourselves).
+- `POST /api/v2/events` (the window «a call is coming») answers 202 with the card it would show (`element_type` 1 contact, 2 deal, 3 company, `null` none) and keeps nothing. A wrong `type` is told under four names at once.
+
+## Events
+
+- Newest first and in no other order. `limit` reaches 250, the reference says 100.
+- A second holding a hundred events and more gives some of them only to `[T,T]`, others only to `[T,T+1]`: whoever must lose none reads both (not seen by ourselves).
+- `filter[entity_id]` takes 10 ids beside exactly one `entity`; `filter[created_by]` 10 people who are in the account (0 is the robot, as which a key writes unless `created_by` names a person). `filter[created_at][to]` without `from` is refused.
+- **Borders of time**: `[T,T+1]` and wider always finds second T; `[T,T]` and `[T-1,T]` find it at one time and not at another.
+- **Inside one second there is no order**: the pages of a second overlap and leave some events out, the same ones for the same page size. Of 134 events of one second, pages of 10 gave 127, of 25 gave 133, of 50 and more all of them.
+- **A tie moves no `updated_at`** of either card. It is told by `entity_linked` (`value_after`) or `entity_unlinked` (`value_before`), one event for each side.
+- Two contacts merged by amo's own page: the one taken in is `contact_deleted`, the survivor `entity_merged`, their ties move by `entity_unlinked` and `entity_linked`.
+- A `filter[type]` amo does not know is refused; `custom_field_{id}_value_changed` goes alone, `custom_field_value_changed` finds the changes of every field. `value_before` and `value_after` each go with their types; a list in brackets answers 500 for `responsible_user_id`, filters nothing for `custom_field_values`: one string with commas works.
+
+## Lists and their elements
+
+- Elements come newest first, 50 a page unless `limit` says otherwise; every `order` and every filter but `id` and `name` is ignored (`filter[updated_at]` too), `query` of one or two characters finds nothing.
+- Numbers and prices are read back as strings. A name is cut at 255 characters; a name of emoji alone is no name. 251 elements in one `POST` are refused whole.
+- A `PATCH` of several with a missing id answers 400 and writes the others; a wrong value writes nothing.
+- A list that is not there: `GET` of its elements 400 «Error 288.», `POST` 400 «Error 298.», not 404.
+- One list of invoices to an account («You can't add invoices catalogs anymore»); a list of products is made by `POST /api/v2/products_settings` `{ "enabled": true }` (not `enable`), `POST /catalogs` refuses one with 402. Right after it a `GET` may still answer the old state.
+- An invoice without `BILL_STATUS` is refused («Error 285.»). An item without price or quantity is taken as nought; a percentage that does not divide is turned into a sum, told in `_embedded.warning.message`.
+- A key of an amoCRM account is refused by Kommo's AI host (403).
+- A deal's elements with their products take the same two requests, about 0.6 s, either way: the card `with=catalog_elements` or its `links`, then the elements by ids. The ties alone are quicker by `links` (about 0.25 s against 0.35 s).
+- 160 ids asked with `limit=250` all come in one page.
+
+## Buyers
+
+- Switching buyers on makes the lists of products, invoices and own legal people, and switches products on; switching off leaves them.
+- While they are off: lists and cards of buyers 400 «Error 426.», segments and bonus points 422 «Customers disabled», transactions 404 «Transactions not found» (400 «Error 298.» on write), a `PATCH` 400 as of a missing buyer; statuses, subscribers, notes and tags are 204, and a `POST` of a status is even taken.
+- The list obeys `id`, `name`, `query`, `status_id`, `created_at`, `created_by` (not 0), `next_date`, `next_price` and custom fields (no paid package needed), and ignores the responsible, `updated_by`, `updated_at`, `closest_task_at` and every order.
+- In the mode `periodicity` `next_date` is needed and the status goes by the dates, whatever `status_id` says; a `PATCH` sets it. Contacts and a company named at creation are dropped in silence: they are linked after. An empty `_embedded.segments` is ignored.
+- Purchases: `accrue_bonus` is a query parameter, in the body it is refused. `DELETE` of a purchase takes it away whichever buyer the address names. Nothing found is 404, not 204. Only `filter[id]` works.
+- Bonus points with both `earn` and `redeem`: `earn` alone is done. They are read back as the field `POINTS`.
+- A status of amo's own and one that is gone are refused alike (`NotSupportedChoice` at `id`). The place (`sort`) of a status is amo's to choose: it moves the others and need not be what was asked.
+- A purchase in the mode `periodicity` moves the buyer to the status of those who have bought lately.
+- While buyers are off a `POST` of a buyer is taken (200, without `status_id`) and the buyer is there when they are on again; so is a status. The library refuses both.
+- A contact that was tied to a buyer since removed is deleted by `multiple/delete` with a 500 while buyers are off. `remove` reads what is left before it believes a 500.
+- One segment read while buyers are off is 404 «Segment not found», the list 422. A new segment may buy at the price of the list of products. In the mode of segments `next_date: null` is taken and changes nothing.
+
+## Fields and groups
+
+- Of one field amo answers 404 «Custom field not found», of a change or a removal too; in a change of several a missing id refuses the whole request (`NotSupportedChoice` at `id`, the place in `request_id`), nothing is written.
+- **The list of options is replaced whole**: one left out is gone, with its value in every card; one sent without `id` gets a new one, even with the text of an old one.
+- A removed field takes its values off every card. `code` and `type` cannot be changed, `group_id` cannot be taken off.
+- `required_statuses`: one pipeline per closed stage (142, 143); a closed stage that leaves the list takes the others with it. `hidden_statuses` are dropped by a creation, and only a change of one field answers truly of them.
+- 200 fields to a card entity: the whole batch is refused (`TooMany`, «Limits overflow»).
+- **New options are written one by one** (about 13 ms each; kept ones cost nothing) and the gateway gives up after 20 s: a creation of 3000 answered 504 and left a field with 1634 of them.
+- A change of a group reaches the `group_id` of its fields only when a field is written; so does the removal of a group. A group's place beyond the next one becomes the next one.
+- A birthday is one to an entity. `monetary` without the tariff's «super fields» is a 500. A reminder, a currency or stages a field cannot have are answered 200 and not kept.
+- Fields of buyers where buyers are off: 422 «Customers disabled». Lists have no groups.
+
+## Pipelines and stages
+
+- An account holds **49** pipelines, though `/ajax/v4/help/limits` says 50: 422 «Pipeline limit reached». A 500 on creation has left an empty pipeline behind (not seen by ourselves).
+- One that holds deals is not removed (422), a missing one answers 400 `NotSupportedChoice` at `id`. The main one cannot be unset, only replaced; `/pipelines` ignores `page` and `limit`.
+- A change of a pipeline is answered without the stage of incoming requests.
+- **A change of a stage is a change of all of it**: what is not named is lost (the name empties, the colour becomes `#fffeb2`). The incoming and the closed stages cannot be changed; a closed one gets its own name only by the creation of the pipeline.
+- **A removed stage moves its deals to another without a word.**
+- Stage sorts are 1 to 10000, a name is kept up to the first emoji. amo takes 21 colours; its own stages carry others, which no write takes back.
+- Descriptions (`with=descriptions`): one for each of `newbie`, `candidate`, `master`, up to 1000 characters; an empty text removes one. Their `created_at` is text, `2026-12-31 18:00:00`.
+- Reasons of loss can be made, changed and removed though the reference has no writes. **A new reason renumbers the `sort` of all the others.**
+
+## People and roles
+
+- `GET /users` with roles or groups is megabytes: 50 a page, bigger pages hang on large accounts. No filters, no order.
+- Only an administrator's key reads people and roles: 403 «Admin access only» (not seen by ourselves). `/users/0` is 404.
+- More people than the plan allows: 400 «User limit (100) exceeded», none is made (not seen by ourselves).
+- A change of a role replaces the rights of each entity named, the rest stays. A role made with few rights is answered with all of them.
+- `GET /api/v4/currencies` is in no reference: every currency as `{ code }`.
+- One unknown value of `with` refuses the whole question about the account: 400 «Invalid with».
+
+## Widgets
+
+- A key that belongs to no widget lists all of them, installs and removes. Installing again replaces the settings; a key of `settings_template` marked required cannot be left out, an unknown one is refused.
+- Removing a widget that is not installed is 204, a widget that is not there 404.
 
 ## Not seen by ourselves
 
+- An upload session older than 24 hours answers 404 (the reference).
+- Drive now and then answers 500 `ErrInternalServer` to a list, never twice in a row (autumn 2026).
 - 402 on an account that has paid, for minutes, mostly at night (summer and autumn 2026).
 - 400 «Возникла системная ошибка. Пожалуйста, повторите попытку.»: a passing fault under the code of a wrong request (spring 2026).
 - 504 after 20 s to a creation of 250 deals, all of which exist (December 2026).
+- Followers of a deal (`GET /leads/{id}/subscriptions`) with anything in them: a deal without any is 204, a deal that is not there 404 «Entity not found». The paid filter itself, measured only by reading another account.
 - 403 to everything: the account is closed for too many requests. An account over its plan: 400 «Not enough rights» to a PATCH of a deal, 400 «Payment Required» to a new one, 400 «Код ошибки 205» to a new contact (December 2026).

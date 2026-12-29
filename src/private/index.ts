@@ -1,11 +1,22 @@
 import { z } from 'zod'
 
 import { readBody } from '../answers.ts'
+import type { Directory } from '../directory.ts'
 import { AmoError } from '../errors.ts'
 import type { Transport } from '../transport.ts'
 import { type AccountAtOnce, type Employee, readAccount, readPeople } from './account.ts'
+import { createPageChats, type PageChats } from './chats.ts'
+import { createDuplicates, type Duplicates } from './duplicates.ts'
+import { createJobs, type Jobs } from './jobs.ts'
+import { createPageMail, type PageMail } from './mail.ts'
+import { createOldLists, type OldLists } from './old-lists.ts'
+import { readAvatar } from './photo.ts'
 import { type Binned, createRemove, type Removable } from './remove.ts'
+import { createSetup, type Setup } from './setup.ts'
 import { mapOf } from './shapes.ts'
+import { createTabs, type Tabs } from './tabs.ts'
+import { createPageTasks, type PageTasks } from './tasks.ts'
+import { createIncomingBatch, type IncomingBatch } from './unsorted.ts'
 
 /* WHAT AMO'S OWN PAGE USES AND NO DOCUMENT PROMISES. An integration's key opens it all. It may change any day: then the
    answer does not fit its shape and the call fails aloud. When each was last seen working: docs/private.md. */
@@ -62,7 +73,25 @@ const limitsShape = z.object({
 /** `limit` -1: there is none. */
 export type Limits = z.infer<typeof limitsShape>
 
-export interface Private {
+export interface Private extends Setup {
+  /** Find duplicates, merge them losing nothing, undo a merge. */
+  duplicates: Duplicates
+  /** Many cards at once in the background. */
+  jobs: Jobs
+  /** The calendar of tasks, and closing and handing over many. */
+  tasks: PageTasks
+  /** Accept or decline many incoming requests. */
+  unsorted: IncomingBatch
+  /** The old lists: 500 rows a page, only what has changed. */
+  old: OldLists
+  /** The history of chats. */
+  chats: PageChats
+  /** The letters of mail. */
+  mail: PageMail
+  /** The names of the tabs of a card. */
+  tabs: Tabs
+  /** The picture at `avatar` of `people()`; `null`: there is none. */
+  avatar: (address: string) => Promise<Response | null>
   /** Deletes for good or into the bin, see docs/private.md. Resolves with the ids amo has **kept** (no right to them), an
    *  empty list when all are gone; who was gone before is no fault. May be sent again. */
   remove: (what: Removable, ids: readonly number[]) => Promise<number[]>
@@ -94,9 +123,21 @@ const SOURCE = 'PATCH /ajax/v4/sources/{id}'
 const IN_BIN: Readonly<Record<Binned, string>> = { leads: 'leads', contacts: 'contacts', companies: 'contacts' }
 
 /** `createPrivate(amo)`, or `createPrivate(amo.with({ … }))` in another manner. */
-export function createPrivate({ transport }: { transport: Transport }): Private {
+export function createPrivate({ transport, directory }: { transport: Transport; directory: Directory }): Private {
+  const remove = createRemove(transport)
+  const jobs = createJobs(transport, directory)
   return {
-    remove: createRemove(transport),
+    ...createSetup(transport, directory),
+    duplicates: createDuplicates(transport),
+    jobs,
+    tasks: createPageTasks(transport, jobs, remove),
+    unsorted: createIncomingBatch(transport, directory),
+    old: createOldLists(transport),
+    chats: createPageChats(transport),
+    mail: createPageMail(transport),
+    tabs: createTabs(transport),
+    avatar: (address) => readAvatar(transport, address),
+    remove,
     async restore(what, ids) {
       if (ids.length === 0) return 0
       const answer = await transport.send(RESTORE, { path: { what: IN_BIN[what] }, form: { 'IDS[]': ids } })
@@ -129,4 +170,18 @@ export function createPrivate({ transport }: { transport: Transport }): Private 
 }
 
 export type { AccountAtOnce, Employee } from './account.ts'
+export type { CalendarDay, CalendarOptions, CalendarTask } from './calendar.ts'
+export type { ChatHistoryMessage, ChatSession, PageChats } from './chats.ts'
+export type { DuplicateGroup, Duplicates, MergeReceipt, PastMerge } from './duplicates.ts'
+export type { JobState, JobStatus, WaitOptions } from './job.ts'
+export type { Cards, Job, JobOutcome, Jobs, JobTarget, LeadFilter, StageMove, TagChange } from './jobs.ts'
+export type { MailMessage, MailThread, PageMail } from './mail.ts'
+export type { CardSnapshot, Mergeable } from './merge-card.ts'
+export type { MergePrefer } from './merge-form.ts'
+export type { OldFilters, OldLists } from './old-lists.ts'
+export type { OldList, OldRows } from './old-rows.ts'
 export type { Binned, Removable } from './remove.ts'
+export type { CardLook, CardLookInput, CardPlace, Setup, TaskTypeInput } from './setup.ts'
+export type { Tab, Tabs, TabsOf } from './tabs.ts'
+export type { PageTasks } from './tasks.ts'
+export type { AcceptTo, IncomingBatch } from './unsorted.ts'

@@ -1,10 +1,7 @@
-import { setTimeout as sleep } from 'node:timers/promises'
-
 import type { Budget, Priority } from './budget.ts'
 import { AmoError, type AmoErrorKind } from './errors.ts'
-import { keyScopes } from './key.ts'
-import { isNeverSent, reasonOf } from './never-sent.ts'
-import { readRefusal } from './refusal.ts'
+import { orGiveUp, sleep } from './time.ts'
+import { exchange, type Request, requestOf, TIMEOUT_MS } from './wire.ts'
 
 /** The key of the account. What kind it is and who exchanges it is the project's. */
 export interface Tokens {
@@ -42,18 +39,41 @@ export interface TransportOptions {
   priority: Priority
   /** How often a request is tried, 4 by default. A write is repeated only when amo has surely not done it. */
   attempts: number
+  /** How long the first, the second... attempt of a read may take, the last one holds for those after it. */
+  timeoutsMs?: readonly number[]
   signal?: AbortSignal
+  /** Asked with the rights of this person: only the key of an administrator may do so. */
+  asUser?: number
   observe?: (observation: Observation) => void
+  /** The account itself, when `origin` is another host of amo: there a refused key is tried before anything is said of it. */
+  home?: string
+  /** The right this host asks of a key. Drive answers 401, not 403, to a key without it: that is `forbidden`, and the key
+   *  is not exchanged for it. */
+  scope?: string
+  /** A host that takes a signature of the request instead of the key (the chats of amo): its headers, made anew for every
+   *  attempt. `body` is the text that goes out, empty without one. */
+  sign?: (request: { method: string; url: string; body: string }) => Record<string, string>
 }
 
-type Scalar = string | number | boolean
+export type Scalar = string | number | boolean
 
 export interface Parts {
   path?: Readonly<Record<string, string | number>>
   query?: Readonly<Record<string, Scalar | readonly Scalar[] | undefined>>
   body?: unknown
+  /** Beside the library's own, never instead of them: `if-modified-since`. */
+  headers?: Readonly<Record<string, string>>
   /** A form instead of JSON: amo's own page speaks so. */
   form?: Readonly<Record<string, Scalar | readonly Scalar[]>>
+  /** Bytes sent as they are: a part of a file. */
+  raw?: Uint8Array<ArrayBuffer>
+  /** A whole address amo has given (a part of an upload, a download link): sent as it is and without the key, the address
+   *  itself is the permission. The operation stays a template, so no error holds the address. */
+  url?: string
+  /** On success `body` of the answer is the `Response` itself, unread: a download. The time limit ends with the headers. */
+  isStream?: boolean
+  /** A success of this address may come without a body: it is not the silence it would be elsewhere. */
+  mayBeEmpty?: boolean
   /** A question asked by POST: it is repeated like a GET, and goes with `writes: 'off'` too. */
   isRead?: boolean
 }
@@ -66,155 +86,32 @@ export interface Answer {
 }
 
 export interface Transport {
+  /** The account's own address, also after `with({ origin })` for another host of amo. */
+  readonly origin: string
   /** `operation` is a method and the template of a path, `GET /api/v4/leads/{id}`. What comes back is not checked. */
   send: (operation: string, parts?: Parts) => Promise<Answer>
+  /** The same key, way out and manners for another host of amo (Drive), which may have its own budget and right. */
+  with: (changed: Partial<Pick<TransportOptions, 'origin' | 'budget' | 'scope' | 'sign'>>) => Transport
+  /** How often the manners allow to try, and their deadline. */
+  readonly attempts: number
+  readonly signal: AbortSignal | undefined
 }
 
-/* amo's own gateway gives up after 20 seconds. */
-const TIMEOUT_MS = 30_000
 const PAUSES_MS = [300, 1000, 3000] as const
-/* amo does not say for how long it refuses. */
-const RETRY_AFTER_MS = 60_000
+/* Now and then amo does not answer one request at all, for a minute, while the same one asked again takes half a second. So
+   where a person waits the first tries are short. */
+const PATIENCE_MS = { high: [10_000, 20_000, TIMEOUT_MS], low: [TIMEOUT_MS] } as const
 const KEY_CHANGES = 2
-
-function pairsOf(values: Readonly<Record<string, Scalar | readonly Scalar[] | undefined>>): URLSearchParams {
-  const pairs = new URLSearchParams()
-  for (const [key, value] of Object.entries(values)) {
-    if (value === undefined) continue
-    for (const item of typeof value === 'object' ? value : [value]) pairs.append(key, String(item))
-  }
-  return pairs
-}
-
-function urlOf(origin: string, template: string, { path = {}, query = {} }: Parts): string {
-  const filled = template.replaceAll(/\{(?<name>\w+)\}/gu, (_, name: string) => {
-    const value = path[name]
-    if (value === undefined) throw new TypeError(`${template}: no value for {${name}}`)
-    return encodeURIComponent(value)
-  })
-  const search = pairsOf(query)
-  return search.size === 0 ? `${origin}${filled}` : `${origin}${filled}?${search.toString()}`
-}
-
-interface Request {
-  operation: string
-  url: string
-  init: { method: string; redirect: 'manual'; keepalive?: boolean; body?: string | URLSearchParams }
-  headers: Record<string, string>
-  isRead: boolean
-}
-
-function requestOf(origin: string, operation: string, parts: Parts): Request {
-  const [method = '', template = ''] = operation.split(' ')
-  const isRead = parts.isRead ?? method === 'GET'
-  const headers: Record<string, string> = { accept: 'application/json' }
-  /* Outside its API amo answers only what looks like its own page. */
-  if (!template.startsWith('/api/')) headers['x-requested-with'] = 'XMLHttpRequest'
-  const init: Request['init'] = { method, redirect: 'manual' }
-  /* On a connection that amo closes at this very moment Bun repeats a DELETE by itself. A connection of its own prevents it. */
-  if (!isRead) init.keepalive = false
-  if (parts.form) init.body = pairsOf(parts.form)
-  else if (parts.body !== undefined) {
-    headers['content-type'] = 'application/json'
-    init.body = JSON.stringify(parts.body)
-  }
-  return { operation, url: urlOf(origin, template, parts), init, headers, isRead }
-}
-
-export const withDeadline = (ms: number, signal?: AbortSignal): AbortSignal =>
-  signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms)
-
-/** One request and what its answer means. */
-async function exchange(options: TransportOptions, request: Request, key: string): Promise<Answer> {
-  const { operation, url, init, headers, isRead } = request
-  const { signal } = options
-  /* A read that brought nothing sensible; a write whose answer is lost. */
-  const lost: AmoErrorKind = isRead ? 'unavailable' : 'unknown_outcome'
-  let status: number | undefined
-  const failed = (kind: AmoErrorKind, details: ConstructorParameters<typeof AmoError>[1] = {}) =>
-    new AmoError(kind, { operation, status, ...details })
-
-  let hasNoAccount = false
-  let text = ''
-  try {
-    const response = await options.fetch(url, {
-      ...init,
-      headers: { ...headers, authorization: `Bearer ${key}` },
-      signal: withDeadline(TIMEOUT_MS, signal),
-    })
-    status = response.status
-    hasNoAccount = response.headers.get('x-error') === 'Account not found'
-    text = await response.text()
-  } catch (error) {
-    if (isNeverSent(error)) throw failed('unavailable', { reason: reasonOf(error) })
-    /* Whoever has given up hears his own reason, unless it was a write that may have arrived. */
-    if (isRead) signal?.throwIfAborted()
-    /* A refusal is a refusal even when its text is lost on the way. */
-    if (status === undefined || status < 400 || status >= 500) throw failed(lost, { reason: reasonOf(error) })
-  }
-
-  if (status >= 200 && status < 300) {
-    if (status === 204 || (status === 202 && !isRead && text === '')) return { status, body: null, isRead }
-    let body: unknown = null
-    try {
-      body = JSON.parse(text)
-    } catch (error) {
-      throw failed(lost, { reason: text === '' ? 'empty' : reasonOf(error) })
-    }
-    /* Nought instead of an answer is no «nothing found»: that is 204. */
-    if (body === null) throw failed(lost, { reason: 'empty' })
-    return { status, body, isRead }
-  }
-  if (status === 429) throw failed('limited', { retryAfterMs: RETRY_AFTER_MS })
-  if (status === 401 && hasNoAccount) throw failed('moved', { movedTo: await presentOrigin(options, key) })
-  /* A redirect is not followed: it would carry the key to another host. */
-  if (status < 400 || status === 408 || status >= 500) throw failed(lost)
-  const { kind, faults } = readRefusal(status, text)
-  if (kind === 'passing') throw failed(lost)
-  if (kind === 'no_scope') throw failed('forbidden', { scopes: keyScopes(key) })
-  throw failed(kind, { faults })
-}
-
-/** Where the account lives now. Only a hint: silence here changes nothing. */
-async function presentOrigin(options: TransportOptions, key: string): Promise<string | undefined> {
-  const { hostname } = new URL(options.origin)
-  const home = hostname.endsWith('.kommo.com') ? 'https://www.kommo.com' : 'https://www.amocrm.ru'
-  try {
-    const response = await options.fetch(`${home}/oauth2/account/subdomain`, {
-      method: 'GET',
-      headers: { accept: 'application/json', authorization: `Bearer ${key}` },
-      redirect: 'manual',
-      signal: withDeadline(TIMEOUT_MS / 3, options.signal),
-    })
-    const told: unknown = await response.json()
-    const domain = typeof told === 'object' && told !== null && 'domain' in told ? told.domain : undefined
-    /* The key goes where this points next. */
-    const isAmo = typeof domain === 'string' && /^[\w-]+\.(?:amocrm\.ru|amocrm\.com|kommo\.com)$/u.test(domain)
-    return isAmo && domain !== hostname ? `https://${domain}` : undefined
-  } catch {
-    return undefined
-  }
-}
+/* Whoever walks over things closed to him asks about the key now and then, not beside every request. */
+const KEY_BELIEVED_MS = 10_000
+const ACCOUNT = 'GET /api/v4/account'
+/* amo opens such an account again by itself and does not say when. */
+const BLOCKED_MS = 15 * 60_000
 
 export function createTransport(options: TransportOptions): Transport {
-  const { origin, tokens, budget, writes, priority, attempts, signal, observe } = options
-
-  async function newerKey(stale: string): Promise<string | null> {
-    const known = await tokens.get()
-    if (known !== stale) return known
-    const renewed = (await tokens.renew?.(stale)) ?? null
-    return renewed === stale ? null : renewed
-  }
-
-  async function pause(ms: number): Promise<void> {
-    try {
-      await sleep(ms, undefined, { signal })
-    } catch (error) {
-      /* His own reason and not the timer's. */
-      signal?.throwIfAborted()
-      throw error
-    }
-  }
+  const { origin, home = origin, tokens, budget, writes, priority, attempts, signal, observe } = options
+  const timeoutsMs = options.timeoutsMs ?? PATIENCE_MS[priority]
+  const keyNow = (request: Request) => (request.isKeyless ? '' : tokens.get())
 
   function tell(observation: Observation): void {
     try {
@@ -235,41 +132,93 @@ export function createTransport(options: TransportOptions): Transport {
       return { operation, status, kind, ms, waitedMs: startedAt - queuedAt, attempt: number }
     }
     try {
-      const answer = await exchange(options, request, key)
+      const limitMs = request.isRead ? (timeoutsMs[number - 1] ?? timeoutsMs.at(-1) ?? TIMEOUT_MS) : TIMEOUT_MS
+      const answer = await exchange(options, request, key, limitMs)
       tell(seen(answer.status, undefined))
       return answer
     } catch (error) {
       if (error instanceof AmoError) {
-        if (error.kind === 'limited') budget.limited()
+        if (error.kind === 'limited' || error.kind === 'blocked') budget.limited()
         tell(seen(error.status, error.kind))
       } else tell(seen(undefined, 'given_up'))
       throw error
     }
   }
 
+  let believed = { key: '', until: 0 }
+
+  /**
+   * amo refuses a key with the same words when it is dead, when one method does not take it, and when the whole account is closed.
+   * By one refusal nobody may be switched off: what does the account itself say to this key? `null`: it opens.
+   */
+  async function refusalOfAccount(key: string): Promise<AmoErrorKind | null> {
+    if (believed.key === key && performance.now() < believed.until) return null
+    try {
+      await attempt(requestOf({ ...options, origin: home, asUser: undefined }, ACCOUNT, {}), key, 1)
+      believed = { key, until: performance.now() + KEY_BELIEVED_MS }
+      return null
+    } catch (error) {
+      if (!(error instanceof AmoError)) throw error
+      if (believed.key === key) believed = { key: '', until: 0 }
+      return error.kind
+    }
+  }
+
+  /** After a 401: a newer key, or the same one when it is good after all. `null`: this was the last. */
+  async function anotherKey(stale: string): Promise<string | null> {
+    const known = await tokens.get()
+    if (known !== stale) return known
+    if ((await refusalOfAccount(stale)) === null) return stale
+    /* While the account was asked another request may have brought a new one: a refresh key is not spent twice. */
+    const present = await tokens.get()
+    if (present !== stale) return present
+    /* The exchange goes on for the others when this caller gives up. */
+    const renewed = (await orGiveUp(Promise.resolve(tokens.renew?.(stale)), signal)) ?? null
+    return renewed === stale ? null : renewed
+  }
+
+  /** Is it this thing the key may not touch, or is everything closed to it? */
+  async function meaningOf(refusal: AmoError, key: string): Promise<AmoError> {
+    const isExplained = refusal.scopes !== undefined || refusal.faults.length > 0
+    if (isExplained || (await refusalOfAccount(key)) !== 'forbidden') return refusal
+    budget.limited()
+    const { operation, status } = refusal
+    return new AmoError('blocked', { operation, status, retryAfterMs: BLOCKED_MS })
+  }
+
   async function run(request: Request, key: string, number: number, keyChanges: number): Promise<Answer> {
     try {
       return await attempt(request, key, number)
     } catch (error) {
-      if (!(error instanceof AmoError)) throw error
-      if (error.kind === 'unauthorized') {
-        const next = keyChanges < KEY_CHANGES ? await newerKey(key) : null
-        if (next === null) throw error
-        return run(request, next, number, keyChanges + 1)
-      }
-      /* Of a write both mean that amo has done nothing. Without a status it was the budget that refused. */
-      const isPassing = error.kind === 'unavailable' || (error.kind === 'limited' && error.status !== undefined)
-      if (!isPassing || number >= attempts) throw error
-      await pause(PAUSES_MS[number - 1] ?? PAUSES_MS[2])
-      return run(request, await tokens.get(), number + 1, keyChanges)
+      if (!(error instanceof AmoError) || request.isKeyless) return again(error, request, number, keyChanges)
+      if (error.kind === 'forbidden') throw await meaningOf(error, key)
+      if (error.kind !== 'unauthorized') return again(error, request, number, keyChanges)
+      const next = keyChanges < KEY_CHANGES ? await anotherKey(key) : null
+      if (next !== null) return run(request, next, number, keyChanges + 1)
+      /* A good key, and this method refuses it time and again. */
+      const { operation, status } = error
+      throw believed.key === key ? new AmoError('forbidden', { operation, status, reason: 'the key is good' }) : error
     }
   }
 
+  async function again(error: unknown, request: Request, number: number, keyChanges: number): Promise<Answer> {
+    if (!(error instanceof AmoError)) throw error
+    /* Of a write both mean that amo has done nothing. Without a status it was the budget that refused. */
+    const isPassing = error.kind === 'unavailable' || (error.kind === 'limited' && error.status !== undefined)
+    if (!isPassing || number >= attempts) throw error
+    await sleep(PAUSES_MS[number - 1] ?? PAUSES_MS[2], signal)
+    return run(request, await keyNow(request), number + 1, keyChanges)
+  }
+
   return {
+    origin: home,
+    attempts,
+    signal,
+    with: (changed) => createTransport({ ...options, home, ...changed }),
     async send(operation, parts = {}) {
-      const request = requestOf(origin, operation, parts)
+      const request = requestOf(options, operation, parts)
       if (!request.isRead && writes === 'off') throw new AmoError('writes_off', { operation })
-      return run(request, await tokens.get(), 1, 0)
+      return run(request, await keyNow(request), 1, 0)
     },
   }
 }

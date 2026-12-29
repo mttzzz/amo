@@ -1,6 +1,15 @@
+import { type AccountResource, createAccount } from './account.ts'
+import { type Agents, type Ai, AI_ORIGIN, createAgents, createAi } from './agents.ts'
+import { type Bots, createBots } from './bots.ts'
 import { type Budget, createBudget, type Priority } from './budget.ts'
+import { type Calls, createCalls } from './calls.ts'
+import { type Catalogs, createCatalogs } from './catalogs.ts'
+import { type ChatTemplates, createChatTemplates } from './chat-templates.ts'
+import { createCustomFields, type CustomFields } from './custom-fields.ts'
+import { createCustomers, type Customers } from './customers.ts'
 import { type Cache, createDictionaries, createDirectory, createMemoryCache, type Directory } from './directory.ts'
-import { createEntities, type Entities, type EntityKind } from './entities.ts'
+import { type ByPhone, createEntities, createTurns, type Entities, type EntityKind, withPhones } from './entities.ts'
+import { createEvents, type Events } from './events.ts'
 import {
   companyChange,
   type CompanyChange,
@@ -12,8 +21,16 @@ import {
   type ContactInput,
 } from './inputs.ts'
 import { createLeads, type Leads } from './leads.ts'
+import { createNotesOfKind, type NoteEntity, type NotesOfKind } from './notes.ts'
+import { createRoles, createUsers, type Roles, type Users } from './people.ts'
+import { createLossReasons, createPipelines, type LossReasons, type Pipelines } from './pipelines.ts'
 import type { Answer as AnswerOf, Operation, Reference } from './reference/index.ts'
+import type { FieldsOf } from './shapes.ts'
 import { type Company, companyShape, type Contact, contactShape } from './shapes.ts'
+import { createShortLinks, type ShortLinks } from './short-links.ts'
+import { createSources, type Sources } from './sources.ts'
+import { createTags, type Tags, type TagsOf } from './tags.ts'
+import { type ContactChats, createContactChats, createTalks, type Talks } from './talks.ts'
 import { createTasks, type Tasks } from './tasks.ts'
 import {
   type AmoFetch,
@@ -24,6 +41,9 @@ import {
   type Transport,
 } from './transport.ts'
 import { createUnsorted, type Unsorted } from './unsorted.ts'
+import { createWebhooks, type Webhooks } from './webhooks.ts'
+import { createWebsiteButtons, type WebsiteButtons } from './website-buttons.ts'
+import { createWidgets, type Widgets } from './widgets.ts'
 
 export interface AmoOptions {
   /** The address of the account: `https://example.amocrm.ru`, `https://example.kommo.com`. */
@@ -45,8 +65,14 @@ export interface AmoOptions {
 export interface CallOptions {
   /** How often a request may be tried, 4 by default. A write is repeated only when amo has surely not done it. */
   attempts?: number
-  /** `high` by default. `low` does not wait after a 429 but fails with `limited`. */
+  /** `high` by default: somebody waits, a read that gets no answer is asked anew after 10, then 20 seconds. `low` gives it 30
+   *  at once, and does not wait after a 429 but fails with `limited`. */
   priority?: Priority
+  /** Other limits for the attempts of a read, in milliseconds: `[6_000, 6_000, 15_000]`. */
+  timeoutsMs?: readonly number[]
+  /** With the rights of this person: for the key of an administrator only, and amo refuses an unknown or free one
+   *  (`forbidden`). A new card gets him for its responsible person; its author stays nobody (`created_by` 0) all the same. */
+  asUser?: number
   /** One deadline for everything asked through this client. When it comes, a read and a write that has not left fail with
    *  its reason (no `AmoError`), a write under way with `unknown_outcome`. Without it a request takes up to 30 seconds. */
   signal?: AbortSignal
@@ -60,10 +86,47 @@ type Rest<O extends Operation> = keyof Needed<AllParts<O>> extends never ? [Part
 
 export interface Amo {
   leads: Leads
-  contacts: Entities<Contact, 'leads' | 'catalog_elements', ContactInput, ContactChange>
-  companies: Entities<Company, 'contacts' | 'leads' | 'catalog_elements', CompanyInput, CompanyChange>
+  contacts: Entities<Contact, 'leads' | 'catalog_elements' | 'customers', ContactInput, ContactChange> &
+    ByPhone<Contact>
+  companies: Entities<Company, 'contacts' | 'leads' | 'catalog_elements' | 'customers', CompanyInput, CompanyChange> &
+    ByPhone<Company>
+  /** The tags of a kind of cards; those of one card come with it. */
+  tags: (entity_type: TagsOf) => Tags
   tasks: Tasks
+  /** The notes of all cards of a kind; those of one card: `leads.notes(id)`. */
+  notes: (entity_type: NoteEntity) => NotesOfKind
+  /** Calls of a telephony, by the phone alone. */
+  calls: Calls
+  /** What has happened in the account. */
+  events: Events
   unsorted: Unsorted
+  /** Lists and their elements: goods, invoices, lists of one's own. */
+  catalogs: Catalogs
+  /** Buyers, their purchases, statuses and segments. */
+  customers: Customers
+  /** Agents of Amma. */
+  agents: Agents
+  /** What Kommo's AI agent reads; on a host of its own. */
+  ai: Ai
+  sources: Sources
+  websiteButtons: WebsiteButtons
+  bots: Bots
+  chatTemplates: ChatTemplates
+  talks: Talks
+  contactChats: ContactChats
+  shortLinks: ShortLinks
+  webhooks: Webhooks
+  /** The setup of custom fields and their groups: `fields('leads')`, `fields({ catalog: 5 })`. The quick way to read
+   *  them is `directory`. */
+  fields: (of: FieldsOf) => CustomFields
+  /** Pipelines and their stages: `pipelines.stages(5)`. */
+  pipelines: Pipelines
+  lossReasons: LossReasons
+  users: Users
+  roles: Roles
+  widgets: Widgets
+  /** The account with every `with`; `directory.account()` is the remembered short way. */
+  account: AccountResource
   /** Fields, stages, people, the account: asked when needed, remembered for minutes. */
   directory: Directory
   /** Any other method of the reference, typed by it; what comes back is not checked. `null`: an answer without a body. */
@@ -97,6 +160,7 @@ const CONTACTS: EntityKind<Contact, ContactInput, ContactChange> = {
     get: 'GET /api/v4/contacts/{id}',
     add: 'POST /api/v4/contacts',
     edit: 'PATCH /api/v4/contacts/{id}',
+    editMany: 'PATCH /api/v4/contacts',
   },
   shape: contactShape,
   newShape: contactInput,
@@ -109,6 +173,7 @@ const COMPANIES: EntityKind<Company, CompanyInput, CompanyChange> = {
     get: 'GET /api/v4/companies/{id}',
     add: 'POST /api/v4/companies',
     edit: 'PATCH /api/v4/companies/{id}',
+    editMany: 'PATCH /api/v4/companies',
   },
   shape: companyShape,
   newShape: companyInput,
@@ -126,27 +191,92 @@ export function createAmo(options: AmoOptions): Amo {
   const common = { origin, tokens: renewingOnce(tokens), budget, fetch, writes, observe }
   /* Asked by whoever comes first, for all: without his deadline. */
   const dictionaries = createDictionaries(createTransport({ ...common, attempts: 4, priority: 'high' }), cache, origin)
+  /* One queue for every manner of this client: two reads and writes of one card must not pass each other. */
+  const turns = createTurns()
 
   function build(manners: CallOptions): Amo {
-    const { attempts = 4, priority = 'high', signal } = manners
-    const transport = createTransport({ ...common, attempts, priority, signal })
-    const directory = createDirectory(dictionaries, signal)
+    const { attempts = 4, priority = 'high', ...rest } = manners
+    const transport = createTransport({ ...common, attempts, priority, ...rest })
+    const directory = createDirectory(dictionaries, manners.signal)
     /* Made when asked for: a project uses few of them. */
     return {
       get leads() {
-        return createLeads(transport, directory)
+        return createLeads(transport, directory, turns)
       },
       get contacts() {
-        return createEntities(transport, directory, CONTACTS)
+        return withPhones(CONTACTS.operations.list, createEntities(transport, directory, CONTACTS, turns))
       },
       get companies() {
-        return createEntities(transport, directory, COMPANIES)
+        return withPhones(COMPANIES.operations.list, createEntities(transport, directory, COMPANIES, turns))
       },
       get tasks() {
         return createTasks(transport)
       },
+      tags: (entity_type) => createTags(transport, entity_type),
+      notes: (entity_type) => createNotesOfKind(transport, entity_type),
+      get calls() {
+        return createCalls(transport)
+      },
+      get events() {
+        return createEvents(transport)
+      },
       get unsorted() {
         return createUnsorted(transport, directory)
+      },
+      get catalogs() {
+        return createCatalogs(transport, directory)
+      },
+      get customers() {
+        return createCustomers(transport, directory)
+      },
+      get agents() {
+        return createAgents(transport)
+      },
+      get ai() {
+        return createAi(createTransport({ ...common, origin: AI_ORIGIN, home: origin, attempts, priority, ...rest }))
+      },
+      get sources() {
+        return createSources(transport)
+      },
+      get websiteButtons() {
+        return createWebsiteButtons(transport)
+      },
+      get bots() {
+        return createBots(transport)
+      },
+      get chatTemplates() {
+        return createChatTemplates(transport)
+      },
+      get talks() {
+        return createTalks(transport)
+      },
+      get contactChats() {
+        return createContactChats(transport)
+      },
+      get shortLinks() {
+        return createShortLinks(transport)
+      },
+      get webhooks() {
+        return createWebhooks(transport)
+      },
+      fields: (of) => createCustomFields(transport, directory, of),
+      get pipelines() {
+        return createPipelines(transport, directory)
+      },
+      get lossReasons() {
+        return createLossReasons(transport)
+      },
+      get users() {
+        return createUsers(transport, directory)
+      },
+      get roles() {
+        return createRoles(transport, directory)
+      },
+      get widgets() {
+        return createWidgets(transport)
+      },
+      get account() {
+        return createAccount(transport)
       },
       directory,
       async call<O extends Operation>(operation: O, ...[parts]: Rest<O>) {

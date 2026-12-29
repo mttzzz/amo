@@ -1,16 +1,21 @@
 // The ways amo misbehaves, each one entry: what it does, when it is met, and how the server does it.
 
-import { htmlPage, isObject, numbered, problem, type Ctx, type Reply } from './reply.ts'
+import { driveFault } from './drive.ts'
+import { htmlPage, isObject, numbered, problem, requestId, type Ctx, type Reply } from './reply.ts'
 
 export interface TrapSettings {
   /** `gateway_timeout`: milliseconds before the 504. */
   wait?: number
-  /** `unavailable`: the status of the page. */
+  /** `unavailable`: the status of the page. `switched_off`: of the refusal, 400 by default. */
   status?: number
+  /** `switched_off`: amo's words, «Customers disabled» by default. */
+  text?: string
   /** `accepted_202`: whether the write is done after the next request or not at all (the default). */
   done?: 'later' | 'never'
   /** `bad_element`: what is wrong with the id; a string by default. */
   id?: 'string' | 'missing'
+  /** `heavy_range`: how many seconds of a filter by time amo still answers for, a day by default. */
+  wider?: number
 }
 
 export interface Turn {
@@ -148,6 +153,11 @@ export const TRAPS = {
       return entity === 'contacts' || entity === 'companies' ? problem(400, numbered(205)) : undefined
     },
   },
+  file_not_found: {
+    does: 'Answers 404 «File not found.» as JSON; nothing is done.',
+    met: 'Now and then, of an account that is there.',
+    answer: () => problem(404, 'File not found.'),
+  },
   no_words: {
     does: 'Answers 400 with an empty body; nothing is done.',
     met: 'Not met yet, guarded against.',
@@ -193,10 +203,10 @@ export const TRAPS = {
     },
   },
   same_page: {
-    does: 'Ignores `page`: the first page for ever, each time with a next one.',
+    does: 'Ignores `page` (of the files of a card `before_id`): the first page for ever, each time with a next one.',
     met: 'An address or a server that does not know the parameter.',
     answer: ({ work, ctx }) => {
-      if (Number(ctx.query.get('page')) <= 1) return undefined
+      if (Number(ctx.query.get('page')) <= 1 && !ctx.query.has('before_id')) return undefined
       ctx.firstPage = true
       return work()
     },
@@ -234,19 +244,94 @@ export const TRAPS = {
       return { status: 202 }
     },
   },
+  key_refused_here: {
+    does: 'Answers 401 «Access denied.» to the method it is set on; the key is good, `GET /api/v4/account` opens to it.',
+    met: '`POST /api/v4/short_links` of a working integration, a dozen times in half a year; the cause was never found.',
+    answer: ({ ctx }) => (ctx.path === '/api/v4/account' ? undefined : problem(401, 'Access denied.')),
+  },
+  ip_refused: {
+    does: 'Answers 401 to everything, the exchange of keys too («Некорректные учетные данные»).',
+    met: 'The administrator of the account lets the API in only from listed addresses, and the request comes from another.',
+    answer: ({ ctx }) =>
+      ctx.path === '/oauth2/access_token'
+        ? { status: 401, json: { title: 'Некорректные учетные данные', status: 401 } }
+        : problem(401, 'Invalid user name or password'),
+  },
+  admin_only: {
+    does: 'Answers 403 «Admin access only» to the addresses of users.',
+    met: 'The person whose key it is has no rights of an administrator.',
+    answer: ({ ctx }) => (ctx.path.startsWith('/api/v4/users') ? problem(403, 'Admin access only') : undefined),
+  },
+  switched_off: {
+    does: 'Refuses with the words amo has for a function that is off; `text` and `status` choose them.',
+    met: 'Customers are switched off or stand in another mode, the paid filter is not bought, the integration lacks a widget or a channel.',
+    answer: ({ settings }) => problem(settings.status ?? 400, settings.text ?? 'Customers disabled'),
+  },
   renamed: {
-    does: 'Answers 401 with an empty HTML body and `x-error: Account not found`; `/oauth2/account/subdomain` tells the new address, which works.',
+    does: 'Answers 401 with an empty HTML body and `x-error: Account not found`; `/oauth2/account/subdomain` tells the new address, which works; an exchange of keys at the old one is 404.',
     met: 'The account has changed its subdomain, or the zone of the address is wrong.',
     answer: ({ ctx }) => {
-      if (ctx.path === '/oauth2/account/subdomain' || new URL(ctx.origin).hostname.startsWith('renamed.'))
-        return undefined
+      if (ctx.path.startsWith('/oauth2/') || new URL(ctx.origin).hostname.startsWith('renamed.')) return undefined
       return { status: 401, raw: '', type: 'text/html', headers: { 'x-error': 'Account not found' } }
+    },
+  },
+  quota_full: {
+    does: 'Answers 402 «Upload limit exceeded» to a new upload session.',
+    met: 'The token of a person when the Drive quota is used up; the key of an integration is not stopped.',
+    answer: ({ ctx }) =>
+      ctx.path === '/v1.0/sessions' ? driveFault(402, 'ErrPaymentRequired', 208, 'Upload limit exceeded') : undefined,
+  },
+  session_gone: {
+    does: 'Forgets the upload session a part is sent to: the part is answered 404.',
+    met: 'A session older than 24 hours. Not seen by ourselves: the reference says so.',
+    answer: ({ ctx, work }) => {
+      if (!ctx.path.startsWith('/upload/')) return undefined
+      const session = ctx.world.drive.sessions.get(Number(ctx.params[0]?.split('.')[0]))
+      if (session) session.created_at = Number.NEGATIVE_INFINITY
+      return work()
+    },
+  },
+  call_not_found: {
+    does: 'Answers a call with 400 «Entity not found» (263) although the card is there; nothing is done.',
+    met: 'amo’s search does not see a contact made a few seconds before.',
+    answer: ({ ctx }) => {
+      if (ctx.path !== '/api/v4/calls' || !Array.isArray(ctx.body)) return undefined
+      const body: unknown[] = ctx.body
+      const errors = body.map((item, index) => ({
+        status: 263,
+        detail: 'Entity not found',
+        request_id: requestId(item, index),
+      }))
+      return { status: 400, json: { _total_items: 0, errors, _embedded: { calls: [] } } }
     },
   },
   invalid_scope: {
     does: 'Answers 403 «Invalid scope»; nothing is done.',
     met: 'The integration has not the right for this address; a right added later does not reach existing installs.',
     answer: () => problem(403, 'Invalid scope'),
+  },
+  loose_seconds: {
+    does: 'Orders the events of one second anew for every depth of a page: pages repeat some and leave some out.',
+    met: 'Small pages of a second of 134 events lost 7 of them, the same ones every time; pages of 50 and more none.',
+    answer: ({ ctx, work }) => {
+      if (ctx.path !== '/api/v4/events') return undefined
+      ctx.ties = Number(ctx.query.get('page') ?? 1) * Number(ctx.query.get('limit') ?? 100)
+      return work()
+    },
+  },
+  heavy_range: {
+    does: 'Never answers a list filtered by a range of `updated_at` or `created_at` wider than `wider` seconds; with `status` (504) it answers that instead.',
+    met: 'A month of a busy account hangs, or gives 504 after 20 s, while half of it answers at once.',
+    answer: ({ ctx, settings }) => {
+      const span = (name: string) => {
+        const from = ctx.query.get(`filter[${name}][from]`)
+        return from === null
+          ? 0
+          : Number(ctx.query.get(`filter[${name}][to]`) ?? Number.POSITIVE_INFINITY) - Number(from)
+      }
+      if (Math.max(span('updated_at'), span('created_at')) <= (settings.wider ?? 86_400)) return undefined
+      return settings.status === undefined ? { status: 0, drop: 'hang' } : htmlPage(settings.status)
+    },
   },
 } satisfies Record<string, Trap>
 

@@ -26,7 +26,7 @@ The client itself is built and described in [`client.md`](client.md); what amo r
 | `@mttzzz/amo` | client, resources of API v4, `directory`, typed fields, pages, several questions at once with one deadline                                  |
 | `/oauth`      | exchange of a code and of a refresh key under a lock, the page's one-time token, the removal hook, the address of an account that has moved |
 | `/webhooks`   | amo's form body into typed events; `ensure()`: create, notice that amo has switched it off in silence, restore                              |
-| `/walk`       | walking large lists by time with a saved place: right borders per list, windows in parallel                                                 |
+| `/walk`       | walking large lists by time with a saved cursor, and what no list tells: built, see [`walk.md`](walk.md)                                    |
 | `/files`      | amo Drive                                                                                                                                   |
 | `/chats`      | the chats API with its signature; reading chats and mail apart, as private                                                                  |
 | `/private`    | what amo's own page uses and no document promises: built, see [`private.md`](private.md)                                                    |
@@ -60,7 +60,7 @@ The client itself is built and described in [`client.md`](client.md); what amo r
 
 1. The core, `directory`, errors, budget, `/test`; resources in the order the first user needs them; `/private`. **Built.**
 2. `/oauth`, `/webhooks`.
-3. The second user, who reads a whole large account: `/walk` (also by the old lists, which know `If-Modified-Since`), the rest of the lists.
+3. The second user, who reads a whole large account: `/walk`. **Built.** The rest of the lists.
 4. `/files`, `/chats`, `amo fields`, the weekly comparison.
 
 About 3,000 lines by hand and as many of tests; types are generated.

@@ -1,8 +1,16 @@
 import { createAmo, createBudget } from '../src/index.ts'
 import { createPrivate } from '../src/private/index.ts'
 import { startAmo } from '../src/test/index.ts'
+import { activity } from './reality/activity.ts'
 import { basics } from './reality/basics.ts'
+import { cards } from './reality/cards.ts'
+import { catalogs } from './reality/catalogs.ts'
+import { channels } from './reality/channels.ts'
+import { customers } from './reality/customers.ts'
+import { driveFiles } from './reality/files.ts'
+import { setup } from './reality/setup.ts'
 import { comparable, differences, type Section, type Side, sideOf } from './reality/side.ts'
+import { walking } from './reality/walk.ts'
 
 /* THE CONTRACT WITH REALITY: the same questions to a technical account and to the test server, and what they answer otherwise.
 
@@ -11,7 +19,17 @@ import { comparable, differences, type Section, type Side, sideOf } from './real
    It writes only into that account, which has to be empty of deals, contacts and companies, and takes away what it has made.
    `AMO_ORIGIN=-` asks the test server alone: a slip in the conversation shows before amo is asked. */
 
-const SECTIONS: Readonly<Record<string, Section>> = { basics }
+const SECTIONS: Readonly<Record<string, Section>> = {
+  basics,
+  activity,
+  files: driveFiles,
+  channels,
+  cards,
+  setup,
+  catalogs,
+  customers,
+  walk: walking,
+}
 
 const { AMO_ORIGIN: origin, AMO_KEY: key = '' } = process.env
 if (!origin || (origin !== '-' && !key)) throw new Error('AMO_ORIGIN and AMO_KEY of a technical account are needed')
