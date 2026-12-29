@@ -9,6 +9,9 @@ const FOUR_BYTES = /[\u{10000}-\u{10FFFF}]/gu
 /** From most texts such characters are dropped in silence… */
 export const dropped = (text: string) => text.replace(FOUR_BYTES, '')
 
+/** The spaces around a name go as with PHP's `trim`: a no-break space stays. */
+export const phpTrim = (text: string) => text.replace(/^[ \t\n\r\v]+|[ \t\n\r\v]+$/g, '')
+
 /** …and some texts end at the first of them, the tail lost. */
 export function cutShort(text: string): string {
   const end = text.search(FOUR_BYTES)

@@ -68,7 +68,8 @@ export function createBuyersSwitch(transport: Transport, directory: Directory, a
           if (isAmoError(error, 'not_found')) await confirmOn(operation)
           throw error
         }
-        if (isNothing(answer)) await confirmOn(operation)
+        /* A write amo has answered is done: nothing asked after it may say otherwise. */
+        if (answer.isRead && isNothing(answer)) await confirmOn(operation)
         return answer
       },
     },

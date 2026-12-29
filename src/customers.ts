@@ -7,7 +7,7 @@ import { createSegments, createStatuses, type CustomerStatuses, type Segments } 
 import { type Asked, createBuyersSwitch } from './customers/switch.ts'
 import type { Directory, FieldEncoder } from './directory.ts'
 import type { Embedding } from './entities.ts'
-import { AmoError } from './errors.ts'
+import { AmoError, isAmoError } from './errors.ts'
 import type { FieldInputs, WriteOptions } from './fields.ts'
 import {
   amongOf,
@@ -33,6 +33,7 @@ import {
   checkId,
   getOne,
   saysNothing,
+  writeFresh,
   writeMany,
   writeOne,
 } from './requests.ts'
@@ -314,6 +315,20 @@ const withQuery = (keys: readonly string[]) => ({ with: keys.length === 0 ? unde
 /* While buyers are off amo takes a new one without a status and says nothing of it. */
 const madeShape = softObject({ id, status_id: z.int().nullish() })
 const changed = softObject({ id, updated_at: z.int() })
+
+/** The faults of a request of ties with each buyer named by its place in the input, in the input's words. */
+function atInput(error: unknown, at: (card: number) => string): unknown {
+  if (!isAmoError(error)) return error
+  const faults = error.faults.map((fault) => {
+    const path = fault.path
+      .replace(/(?<=^\d+\.)companies\.0$/u, 'company')
+      .replace(/^(?<card>\d+)\./u, (_, card: string) => at(Number(card)))
+    return { ...fault, path }
+  })
+  const { operation, status, reason } = error
+  return new AmoError(error.kind, { operation, status, faults, reason })
+}
+
 const modeShape = softObject({ mode: z.string(), is_enabled: z.boolean() })
 
 /** A new buyer in amo's words, and what has to be asked of it once it is there. */
@@ -349,18 +364,31 @@ export function createCustomers(
   }
 
   async function createMany(inputs: readonly CustomerInput[], options?: WriteOptions): Promise<{ id: number }[]> {
-    const draft = new Draft(ADD, options)
-    const wanted: NewBuyer[] = []
-    for (const [index, input] of inputs.entries()) {
-      // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
-      wanted.push(await newBody(draft, input, inputs.length === 1 ? '' : `${index}.`))
+    let wanted: NewBuyer[] = []
+    const build = async () => {
+      const draft = new Draft(ADD, options)
+      wanted = []
+      for (const [index, input] of inputs.entries()) {
+        // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
+        wanted.push(await newBody(draft, input, inputs.length === 1 ? '' : `${index}.`))
+      }
+      draft.finish()
+      return wanted.map((one) => one.body)
     }
-    draft.finish()
-    const body = wanted.map((one) => one.body)
-    const made = await writeMany(buyers, ADD, { key: 'customers', shape: madeShape, body })
+    const made = await writeFresh(directory, build, (body) =>
+      writeMany(buyers, ADD, { key: 'customers', shape: madeShape, body }),
+    )
     const all = made.map((one) => one.id)
-    /* Switched off meanwhile: the next call asks the account anew. */
-    if (made.some((one) => one.status_id === null || one.status_id === undefined)) await directory.forget('account')
+    /* amo takes a new buyer while they are off and tells no status of him: he lies hidden until they are on again, so he
+       is not told as made. The next call asks the account anew. */
+    if (made.some((one) => one.status_id === null || one.status_id === undefined)) {
+      await directory.forget('account')
+      const faults = [
+        ...all.map((hidden) => ({ path: 'id', code: String(hidden) })),
+        { path: 'customers', code: 'switched_off' },
+      ]
+      throw new AmoError('unknown_outcome', { operation: ADD, faults })
+    }
 
     const moved = made.flatMap((one, place) => {
       const status_id = wanted[place]?.status_id
@@ -381,28 +409,36 @@ export function createCustomers(
     }
 
     /* 250 ties a request. */
-    const requests: (Linked & { id: number })[][] = []
+    const requests: { cards: (Linked & { id: number })[]; places: number[] }[] = []
     let size = TIES_AT_ONCE
     for (const [place, one] of made.entries()) {
       const linked = wanted[place]?.linked ?? {}
       const count = (linked.contacts?.length ?? 0) + (linked.companies?.length ?? 0)
       if (count === 0) continue
       if (size + count > TIES_AT_ONCE) {
-        requests.push([])
+        requests.push({ cards: [], places: [] })
         size = 0
       }
-      requests.at(-1)?.push({ id: one.id, ...linked })
+      requests.at(-1)?.cards.push({ id: one.id, ...linked })
+      requests.at(-1)?.places.push(place)
       size += count
     }
-    for (const request of requests) {
+    for (const { cards, places } of requests) {
+      /* The faults of the ties name a buyer by its place in the request: the caller knows the place in `inputs`. */
+      const named = (error: unknown) => atInput(error, (card) => (inputs.length === 1 ? '' : `${places[card]}.`))
+      const tie = () =>
+        ties.linkMany(cards).catch((error: unknown) => {
+          throw named(error)
+        })
       // oxlint-disable-next-line no-await-in-loop -- one after another
-      await afterWrite(ADD, () => ties.linkMany(request), all)
+      await afterWrite(ADD, tie, all)
     }
     return made.map((one) => ({ id: one.id }))
   }
 
   async function changeBody(draft: Draft, change: unknown, at: string) {
     const { tags, segments, ...plain } = draft.read(customerChange, change, at) ?? {}
+    draft.renamed(plain.name, at)
     /* amo cuts a long name in silence. */
     const named = (names: readonly string[] = [], path: string) =>
       tagNames(names.map((name, place) => draft.text(name, NAME_LIMIT, `${at}${path}.${place}`)))
@@ -481,22 +517,31 @@ export function createCustomers(
 
     async update(customer, change, options) {
       checkId(EDIT, customer)
-      const draft = new Draft(EDIT, options)
-      const body = await changeBody(draft, change, '')
-      draft.finish()
-      if (saysNothing(body)) return null
-      return readBody(changed, EDIT, await buyers.send(EDIT, { path: { id: customer }, body }))
+      const build = async () => {
+        const draft = new Draft(EDIT, options)
+        const body = await changeBody(draft, change, '')
+        draft.finish()
+        return body
+      }
+      return writeFresh(directory, build, async (body) =>
+        saysNothing(body) ? null : readBody(changed, EDIT, await buyers.send(EDIT, { path: { id: customer }, body })),
+      )
     },
 
     async updateMany(changes, options) {
-      const draft = new Draft(EDIT_MANY, options)
-      const body: { id: number }[] = []
-      for (const [place, { id: customer, ...change }] of changes.entries()) {
-        // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
-        body.push({ id: customer, ...(await changeBody(draft, change, `${place}.`)) })
+      const build = async () => {
+        const draft = new Draft(EDIT_MANY, options)
+        const body: { id: number }[] = []
+        for (const [place, { id: customer, ...change }] of changes.entries()) {
+          // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
+          body.push({ id: customer, ...(await changeBody(draft, change, `${place}.`)) })
+        }
+        draft.finish()
+        return body
       }
-      draft.finish()
-      return changeMany(buyers, EDIT_MANY, { key: 'customers', body, isBatch: true })
+      return writeFresh(directory, build, (body) =>
+        changeMany(buyers, EDIT_MANY, { key: 'customers', body, isBatch: true }),
+      )
     },
 
     notes: (customer) => createNotes(buyers, 'customers', customer),

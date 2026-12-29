@@ -35,7 +35,7 @@ import {
   takeId,
 } from './stock.ts'
 import type { Customer, CustomerStatus, CustomFieldValue, Segment, Tag, Transaction, World } from './types.ts'
-import { cutShort, writeFields } from './values.ts'
+import { cutShort, dropped, phpTrim, writeFields } from './values.ts'
 
 const AT_ONCE = 250
 const TOO_MANY = `Request data  should contain ${AT_ONCE} elements or less`
@@ -258,6 +258,7 @@ function customerWrite(ctx: Ctx, item: Record<string, unknown>, current: Custome
     ] as const) {
       if (item[key] !== undefined && item[key] !== null) Object.assign(customer, { [key]: item[key] })
     }
+    if (typeof item.name === 'string') customer.name = dropped(phpTrim(item.name))
     if (item.next_date === null && world.account.customers_mode === 'segments') customer.next_date = now
     customer.custom_fields_values = values
     /* An empty list amo ignores: the last segment cannot be taken off. */
@@ -895,11 +896,16 @@ export function createCustomerLinks(ctx: Ctx): Reply {
   const made = wanted.ties.map((tie) => {
     const { customer, to, id, metadata } = tie
     const existing = findTie(world, tie)
+    /* A buyer without a main contact makes one of the first tied, even when told it is not. */
+    const others = world.customerLinks.filter(
+      (one) => one !== existing && one.customer_id === customer && one.to_entity_type === 'contacts',
+    )
+    if (to === 'contacts' && metadata.is_main === true) for (const other of others) other.metadata = { is_main: false }
     const kept =
       to === 'companies'
         ? null
         : to === 'contacts'
-          ? { is_main: metadata.is_main === true }
+          ? { is_main: metadata.is_main === true || !others.some((one) => one.metadata?.is_main === true) }
           : { quantity: 1, ...metadata }
     if (existing) existing.metadata = kept
     else world.customerLinks.push({ customer_id: customer, to_entity_type: to, to_entity_id: id, metadata: kept })

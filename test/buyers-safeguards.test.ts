@@ -486,6 +486,7 @@ test('a key amo would swallow in silence is refused in every write', async () =>
   const asked = [
     customers.create({ name: 'x', ...odd }),
     customers.update(10, odd),
+    customers.update(10, { name: '🔥', next_price: 5 }),
     customers.transactions.of(10).add({ price: 1, ...odd }),
     customers.statuses.create({ name: 'x', color: '#fffeb2', ...odd }),
     customers.statuses.update(900, odd),

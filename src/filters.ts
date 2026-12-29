@@ -8,7 +8,7 @@ import { checked } from './requests.ts'
 import type { EntityType, FieldsOf, FilledField } from './shapes/common.ts'
 import type { Field } from './shapes/setup.ts'
 import { softObject } from './shapes/soft.ts'
-import { keepable } from './text.ts'
+import { keepable, trimmed } from './text.ts'
 import type { Parts, Transport } from './transport.ts'
 
 /* THE FILTERS OF THE LISTS OF CARDS. amo takes most of them from anybody; the filter by custom fields is a paid package of the
@@ -141,7 +141,7 @@ const isList = <T>(value: T | readonly T[]): value is readonly T[] => Array.isAr
 const several = <T>(value: T | readonly T[]): readonly T[] => (isList(value) ? value : [value])
 
 /* A text as amo would have kept it: written so, it is found so. */
-const kept = (given: string): string => keepable(given).trim()
+const kept = (given: string): string => trimmed(keepable(given))
 /* `{}` asks nothing: amo is told nothing, so nothing may be expected of what it gives. */
 const isOpen = ({ from, to }: { from?: number | undefined; to?: number | undefined }) =>
   from === undefined && to === undefined

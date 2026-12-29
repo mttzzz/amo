@@ -186,7 +186,8 @@ function make(ctx: Ctx, { source, to, id, metadata }: Tie): Shown | undefined {
   if (isCard(to)) {
     if (to === source.type || !exists(ctx.world, { type: to, id })) return undefined
     const target = { type: to, id }
-    addLink(ctx.world, source, target, typeof metadata.is_main === 'boolean' ? metadata.is_main : undefined)
+    /* A card without a main contact makes one of the first tied, even when told it is not. */
+    addLink(ctx.world, source, target, metadata.is_main === true || undefined)
     changed(ctx, 'entity_linked', source, target)
     return { to_entity_id: id, to_entity_type: to, metadata: null }
   }

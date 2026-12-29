@@ -237,10 +237,13 @@ test('a misspelt key is an error, not a value lost in silence', async () => {
 test('an update with nothing in it sends nothing and gives null', async () => {
   const { amo, server } = await start({ leads: many(1) })
   /* What `check` leaves of bad values, and words of which amo keeps nothing. Any PATCH accepts an incoming request. */
-  for (const change of [{}, { fields: {} }, { tags: {} }, { name: '  ' }, { name: '😀' }]) {
+  for (const change of [{}, { fields: {} }, { tags: {} }]) {
     expect(await amo.leads.update(1, change)).toBeNull()
   }
-  expect(await amo.leads.update(1, { tags: { add: ['😀'], remove: [' '] } })).toBeNull()
+  /* A word of which amo keeps nothing is told, never left out in silence. */
+  for (const change of [{ name: '  ' }, { name: '😀', price: 5 }, { tags: { add: ['😀'] } }]) {
+    await expect(amo.leads.update(1, change)).rejects.toMatchObject({ kind: 'invalid', faults: [{ code: 'empty' }] })
+  }
   await amo.leads.link(1, {})
   const task = amo.tasks.create({ text: '😀', complete_till: AT })
   await expect(task).rejects.toMatchObject({ kind: 'invalid', faults: [{ path: 'text', code: 'empty' }] })
@@ -383,7 +386,14 @@ test('new ones come back in the order they were given, and all of them or it is 
   const create = () =>
     writeMany(transport, 'POST /api/v4/leads', { key: 'leads', shape: z.looseObject({ id: z.int() }), body: [{}, {}] })
   expect(await create()).toMatchObject([{ id: 10 }, { id: 11 }])
-  await expect(create()).rejects.toMatchObject({ kind: 'unknown_outcome', faults: [{ code: 'not_all' }] })
+  /* What was named as made is not lost with the failure. */
+  await expect(create()).rejects.toMatchObject({
+    kind: 'unknown_outcome',
+    faults: [
+      { path: 'id', code: '10' },
+      { path: 'leads', code: 'not_all' },
+    ],
+  })
   expect(await writeMany(transport, 'POST /api/v4/leads', { key: 'leads', shape: z.unknown(), body: [] })).toEqual([])
   expect(sent).toHaveLength(2)
 })
@@ -673,12 +683,19 @@ test('one call told twice is one request', async () => {
 
 test('an emoji does not take the rest of the text with it', async () => {
   const { amo } = await start()
-  const { id } = await amo.leads.create({ name: 'Roof 😀 urgent ✅', tags: ['a 😀 b', '😀'] })
+  const { id } = await amo.leads.create({ name: 'Roof 😀 urgent ✅', tags: ['a 😀 b'] })
   const lead = await amo.leads.get(id)
   expect(lead?.name).toBe('Roof  urgent ✅')
   expect(lead?._embedded.tags?.map(({ name }) => name)).toEqual(['a  b'])
-  await amo.leads.update(id, { name: '😀' })
-  expect((await amo.leads.get(id))?.name).toBe('Roof  urgent ✅')
+  /* A new card is made without what is nothing to amo; a client who has typed only an emoji is not lost. */
+  const nameless = await amo.unsorted.addForm(
+    form('request-1', {
+      lead: { name: ' ', tags: ['😀', 'site'] },
+      contact: { name: '🔥', fields: { PHONE: '375290000009' } },
+    }),
+  )
+  const request = await amo.leads.get(nameless.lead_id ?? 0)
+  expect(request).toMatchObject({ name: `Сделка #${nameless.lead_id}`, _embedded: { tags: [{ name: 'site' }] } })
   const made = await amo.contacts.create({ first_name: '😀 Anna', fields: { PHONE: '😀375290000001' } })
   const card = await amo.contacts.get(made.id)
   expect(card?.first_name?.trim()).toBe('Anna')

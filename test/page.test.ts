@@ -240,7 +240,7 @@ test('a section weighs little, and the checks of answers come without zod', asyn
   expect(stem.kb).toBeWithin(1, 8.5)
   expect((await weigh('directory(createPage())')).kb).toBeLessThan(13.5)
   expect((await weigh('tasks(createPage())')).kb).toBeLessThan(13)
-  expect((await weigh('leads(createPage())')).kb).toBeLessThan(25)
+  expect((await weigh('leads(createPage())')).kb).toBeLessThan(25.5)
   expect((await weigh('files(createPage())')).kb).toBeLessThan(18.5)
 })
 

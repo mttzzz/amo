@@ -3,7 +3,7 @@
 
 import { fail, isObject, mistyped, problem, type FieldError, type Reply } from './reply.ts'
 import type { Catalog, CustomField, CustomFieldValue, CustomerStatus, Segment, World } from './types.ts'
-import { dropped, writeFields } from './values.ts'
+import { dropped, phpTrim, writeFields } from './values.ts'
 import type { Seed } from './world.ts'
 
 /** Ids given out come after every id of the seed. */
@@ -105,7 +105,10 @@ function predefined(world: World, catalog: Catalog): CustomField[] {
   }))
 }
 
-export const catalogName = (value: string) => Array.from(dropped(value)).slice(0, 255).join('')
+export const catalogName = (value: string) =>
+  Array.from(phpTrim(dropped(value)))
+    .slice(0, 255)
+    .join('')
 
 export const ofType = (world: World, type: string): Catalog | undefined =>
   [...world.catalogs.values()].find((one) => one.type === type)

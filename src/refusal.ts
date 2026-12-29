@@ -108,6 +108,7 @@ const WORDS: readonly [RegExp, Fault][] = [
   /* 422: an account holds 49 pipelines, whatever its page says. 400: more people than the plan allows. */
   [/^(?:Pipeline limit reached|User limit \(\d+\) exceeded)$/u, { path: '', code: 'limit_reached' }],
   [/^Only pipelines without leads can be deleted$/u, { path: '', code: 'has_leads' }],
+  [/^Not enough bonus points to be debited$/u, { path: 'redeem', code: 'not_enough' }],
 ]
 const faultIn = (detail: string): Fault | undefined => WORDS.find(([text]) => text.test(detail))?.[1]
 

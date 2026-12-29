@@ -5,7 +5,8 @@ import { AmoError, isAmoError } from './errors.ts'
 import type { WriteOptions } from './fields.ts'
 import { Draft, seconds } from './inputs.ts'
 import { createNotesOfKind, noteParams } from './notes.ts'
-import { checked } from './requests.ts'
+import { isSamePhone, toDial } from './phones.ts'
+import { checked, placed } from './requests.ts'
 import type { EntityType } from './shapes/common.ts'
 import type { Note } from './shapes/note.ts'
 import { softObject } from './shapes/soft.ts'
@@ -20,8 +21,8 @@ const text = z.string().min(1)
 /* In characters. */
 const RESULT_LIMIT = 255
 const PHONE_LIMIT = 64
-/* A minute for clocks that do not agree. */
-const SPARE_S = 60
+/* For clocks that do not agree: a station may be minutes ahead of amo, and ten minutes of calls are a page of notes. */
+const SPARE_S = 600
 
 const callInput = z.strictObject({
   direction: z.enum(['inbound', 'outbound']),
@@ -29,9 +30,10 @@ const callInput = z.strictObject({
   duration: z.int().nonnegative(),
   /** The name of the telephony. */
   source: text,
-  /** Sent as its digits after a `+`: amo finds no number written with spaces or brackets. **A number with another
-   *  prefix it does not find** (`8029…` for a stored `+37529…`), and a contact made seconds ago it may not find yet:
-   *  `null` for a new one is worth asking again. */
+  /** Sent as its digits after a `+`: amo finds no number written with spaces or brackets; `00` in front and an extension
+   *  are left out, and two numbers in one value are a fault (`several`). **A number with another prefix it does not find**
+   *  (`8029…` for a stored `+37529…`), and a contact made seconds ago it may not find yet: `null` for a new one is worth
+   *  asking again. */
   phone: text,
   /** Your mark of the call: by it `find` looks for it after an unknown outcome. amo does not check that it is new. */
   uniq: text.optional(),
@@ -90,10 +92,10 @@ export interface Calls {
   /** In the order of the input, `null` where nobody has the phone. A wrong value adds none, one `uniq` twice is refused.
    *  250 at most. */
   addMany: (calls: readonly PhoneCall[], options?: WriteOptions) => Promise<(CallAdded | null)[]>
-  /** The notes of this call, by its `uniq` and phone, to look for after `unknown_outcome` of `add`: those of leads,
-   *  contacts and companies changed from a minute before `created_at` on. Several: amo has taken it several times. **An
-   *  empty answer right after a timeout proves nothing**: the call may still be on its way. The notes of buyers are not
-   *  read: that list of amo hangs. */
+  /** The notes of this call, by its `uniq` and phone (in any spelling, see `byPhone`), to look for after `unknown_outcome`
+   *  of `add`: those of leads, contacts and companies changed from ten minutes before `created_at` on. Several: amo has
+   *  taken it several times. **An empty answer right after a timeout proves nothing**: the call may still be on its way.
+   *  The notes of buyers are not read: that list of amo hangs. */
   find: (call: SentCall) => Promise<CallFound[]>
   /** Shows the window «a call is coming» to people of the account. amo takes any ids and tells nobody who saw it. */
   notify: (call: CallNotification) => Promise<Notified>
@@ -134,20 +136,15 @@ const notified = z.object({
   }),
 })
 
-/* amo finds a number by its digits, and finds none with spaces, brackets or other marks among them. */
-function dialled(phone: string): string {
-  const digits = phone.replaceAll(/\D/gu, '')
-  return digits && `+${digits}`
-}
-
 const unreadable = () =>
   new AmoError('unavailable', { operation: LIST, faults: [{ path: '_embedded.notes', code: 'unreadable' }] })
 
 /* A call as it goes out: its texts without what amo drops; a phone is never cut. */
 function outgoing(draft: Draft, call: z.output<typeof callInput>, at: string): object {
   const { source, call_result, call_responsible } = call
-  const phone = dialled(call.phone)
+  const { number: phone, isSeveral } = toDial(call.phone)
   if (phone === '') draft.fault(`${at}phone`, 'empty')
+  else if (isSeveral) draft.fault(`${at}phone`, 'several')
   else if (phone.length > PHONE_LIMIT) draft.fault(`${at}phone`, 'too_long')
   return {
     ...call,
@@ -184,7 +181,7 @@ export function createCalls(transport: Transport): Calls {
     } catch (error) {
       /* Nobody has any of the phones: amo says so as of a refusal, and by no other code. */
       if (isAmoError(error, 'not_found') && error.status === 400) return calls.map(() => null)
-      throw error
+      throw calls.length === 1 ? error : placed(error)
     }
     const { errors, _embedded } = readBody(answered, ADD, answer)
     const added = new Map(_embedded.calls.map((one) => [one.request_id, one]))
@@ -193,7 +190,10 @@ export function createCalls(transport: Transport): Calls {
     const silent = calls.flatMap((_, index) =>
       added.has(String(index)) || nobody.has(String(index)) ? [] : [{ path: `${index}`, code: 'not_told' }],
     )
-    if (silent.length > 0) throw new AmoError('unknown_outcome', { operation: ADD, faults: silent })
+    if (silent.length > 0) {
+      const made = _embedded.calls.map((one) => ({ path: 'id', code: String(one.id) }))
+      throw new AmoError('unknown_outcome', { operation: ADD, faults: [...made, ...silent] })
+    }
     return calls.map((_, index) => {
       const one = added.get(String(index))
       return one ? { id: one.id, entity_type: PLURAL[one.entity_type], entity_id: one.entity_id } : null
@@ -210,7 +210,6 @@ export function createCalls(transport: Transport): Calls {
       const { uniq, phone, created_at, updated_at = created_at } = checked(ADD, lookedFor, call)
       /* A call has the moment of its arrival for `updated_at` unless it names one; no arrival is before the call. */
       const updated = { from: Math.min(created_at, updated_at) - SPARE_S }
-      const sent = dialled(phone)
       const found: CallFound[] = []
       for (const entity_type of ['leads', 'contacts', 'companies'] as const) {
         const pages = createNotesOfKind(transport, entity_type).pages({ note_type: ['call_in', 'call_out'], updated })
@@ -221,7 +220,8 @@ export function createCalls(transport: Transport): Calls {
           for (const note of items) {
             const params = noteParams(note, 'call_in', 'call_out')
             if (!params) throw unreadable()
-            if (String(params.uniq) === uniq && String(params.phone) === sent) found.push({ entity_type, note })
+            if (String(params.uniq) === uniq && isSamePhone(String(params.phone), phone))
+              found.push({ entity_type, note })
           }
         }
       }
@@ -229,9 +229,11 @@ export function createCalls(transport: Transport): Calls {
     },
     async notify(call) {
       const { phone, users } = checked(NOTIFY, notification, call)
-      const number = dialled(phone)
-      if (number === '')
-        throw new AmoError('invalid', { operation: NOTIFY, faults: [{ path: 'phone', code: 'empty' }] })
+      const { number, isSeveral } = toDial(phone)
+      if (number === '' || isSeveral) {
+        const faults = [{ path: 'phone', code: isSeveral ? 'several' : 'empty' }]
+        throw new AmoError('invalid', { operation: NOTIFY, faults })
+      }
       const answer = await transport.send(NOTIFY, {
         body: { add: [{ type: 'phone_call', phone_number: number, ...(users !== 'all' && { users }) }] },
       })

@@ -8,9 +8,10 @@ export type PhoneCall = {
   duration: number
   /** The name of the telephony. */
   source: string
-  /** Sent as its digits after a `+`: amo finds no number written with spaces or brackets. **A number with another
-   *  prefix it does not find** (`8029…` for a stored `+37529…`), and a contact made seconds ago it may not find yet:
-   *  `null` for a new one is worth asking again. */
+  /** Sent as its digits after a `+`: amo finds no number written with spaces or brackets; `00` in front and an extension
+   *  are left out, and two numbers in one value are a fault (`several`). **A number with another prefix it does not find**
+   *  (`8029…` for a stored `+37529…`), and a contact made seconds ago it may not find yet: `null` for a new one is worth
+   *  asking again. */
   phone: string
   /** Your mark of the call: by it `find` looks for it after an unknown outcome. amo does not check that it is new. */
   uniq?: string | undefined
@@ -35,9 +36,10 @@ export type SentCall = {
   duration: number
   /** The name of the telephony. */
   source: string
-  /** Sent as its digits after a `+`: amo finds no number written with spaces or brackets. **A number with another
-   *  prefix it does not find** (`8029…` for a stored `+37529…`), and a contact made seconds ago it may not find yet:
-   *  `null` for a new one is worth asking again. */
+  /** Sent as its digits after a `+`: amo finds no number written with spaces or brackets; `00` in front and an extension
+   *  are left out, and two numbers in one value are a fault (`several`). **A number with another prefix it does not find**
+   *  (`8029…` for a stored `+37529…`), and a contact made seconds ago it may not find yet: `null` for a new one is worth
+   *  asking again. */
   phone: string
   /** Your mark of the call: by it `find` looks for it after an unknown outcome. amo does not check that it is new. */
   uniq: string
@@ -85,10 +87,10 @@ export interface Calls {
   /** In the order of the input, `null` where nobody has the phone. A wrong value adds none, one `uniq` twice is refused.
    *  250 at most. */
   addMany: (calls: readonly PhoneCall[], options?: WriteOptions) => Promise<(CallAdded | null)[]>
-  /** The notes of this call, by its `uniq` and phone, to look for after `unknown_outcome` of `add`: those of leads,
-   *  contacts and companies changed from a minute before `created_at` on. Several: amo has taken it several times. **An
-   *  empty answer right after a timeout proves nothing**: the call may still be on its way. The notes of buyers are not
-   *  read: that list of amo hangs. */
+  /** The notes of this call, by its `uniq` and phone (in any spelling, see `byPhone`), to look for after `unknown_outcome`
+   *  of `add`: those of leads, contacts and companies changed from ten minutes before `created_at` on. Several: amo has
+   *  taken it several times. **An empty answer right after a timeout proves nothing**: the call may still be on its way.
+   *  The notes of buyers are not read: that list of amo hangs. */
   find: (call: SentCall) => Promise<CallFound[]>
   /** Shows the window «a call is coming» to people of the account. amo takes any ids and tells nobody who saw it. */
   notify: (call: CallNotification) => Promise<Notified>

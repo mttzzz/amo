@@ -23,7 +23,7 @@ import {
 } from './reply.ts'
 import { fieldsOf } from './stock.ts'
 import type { Card, Contact, EntityType, Lead, Tag, World } from './types.ts'
-import { cutShort, dropped, fullName, tooLong, writeFields } from './values.ts'
+import { cutShort, dropped, fullName, phpTrim, tooLong, writeFields } from './values.ts'
 import {
   addLink,
   addUnsorted,
@@ -319,9 +319,9 @@ export function planCard(ctx: Ctx, plan: Plan): Planned {
       else if (typeof value !== 'string') mistyped(errors, at(key), 'string')
       else {
         // The spaces around go first; then a deal's name and the parts of a person's end at a four-byte character, the
-        // other names lose it.
-        const given = value.trim()
-        const text = lead || key !== 'name' ? cutShort(given) : dropped(given)
+        // other names lose it and are trimmed once more.
+        const given = phpTrim(value)
+        const text = lead || key !== 'name' ? cutShort(given) : phpTrim(dropped(given))
         patch[key] = tooLong(text, 255) ? Array.from(text).slice(0, 255).join('') : text
       }
     } else if (lead && key === 'price') {

@@ -7,7 +7,17 @@ import type { FieldInputs, WriteOptions } from './fields.ts'
 import { checkQuery, namesOf } from './filters.ts'
 import { Draft, NAME_LIMIT } from './inputs.ts'
 import { everyOf, type ListRequest, type Page, pagesOf } from './pages.ts'
-import { type Changed, changeMany, checked, checkId, getOne, saysNothing, writeMany, writeOne } from './requests.ts'
+import {
+  type Changed,
+  changeMany,
+  checked,
+  checkId,
+  getOne,
+  saysNothing,
+  writeFresh,
+  writeMany,
+  writeOne,
+} from './requests.ts'
 import { filledFieldShape, selfLinks } from './shapes/common.ts'
 import { extra, softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
@@ -184,7 +194,7 @@ const shapeWith = (keys: readonly ElementWith[] = []): z.ZodType<CatalogElement>
   )
 }
 
-function createElements(transport: Transport, directory: FieldEncoder, list_id: number): Elements {
+function createElements(transport: Transport, directory: Directory & FieldEncoder, list_id: number): Elements {
   checkId(ELEMENTS, list_id, 'list_id')
 
   /** One new or changed element in amo's words; its faults are noted in the draft. */
@@ -192,21 +202,26 @@ function createElements(transport: Transport, directory: FieldEncoder, list_id: 
     const { name, fields: values = {} } = draft.read(shape, input, at) ?? {}
     const { custom_fields_values } = await draft.entity(directory, { catalog: list_id }, { fields: values }, at)
     return {
-      ...(name !== undefined && { name: draft.text(name, NAME_LIMIT, `${at}name`) }),
+      ...(name !== undefined && { name: draft.name(name, NAME_LIMIT, `${at}name`) }),
       ...(custom_fields_values !== undefined && { custom_fields_values }),
     }
   }
 
   async function createMany(inputs: readonly ElementInput[], options?: WriteOptions): Promise<CatalogElement[]> {
-    const draft = new Draft(NEW_ELEMENTS, options)
-    const body: object[] = []
-    for (const [index, input] of inputs.entries()) {
-      // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
-      body.push(await bodyOf(draft, elementInput, input, inputs.length === 1 ? '' : `${index}.`))
+    const build = async () => {
+      const draft = new Draft(NEW_ELEMENTS, options)
+      const body: object[] = []
+      for (const [index, input] of inputs.entries()) {
+        // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
+        body.push(await bodyOf(draft, elementInput, input, inputs.length === 1 ? '' : `${index}.`))
+      }
+      draft.finish()
+      return body
     }
-    draft.finish()
     const path = { list_id }
-    return writeMany(transport, NEW_ELEMENTS, { key: 'elements', shape: elementShape, path, body })
+    return writeFresh(directory, build, (body) =>
+      writeMany(transport, NEW_ELEMENTS, { key: 'elements', shape: elementShape, path, body }),
+    )
   }
 
   function pages({ with: keys, id, query, name, limit }: ElementOptions = {}) {
@@ -251,29 +266,40 @@ function createElements(transport: Transport, directory: FieldEncoder, list_id: 
 
     async update(id, change, options) {
       checkId(EDIT_ELEMENT, id)
-      const draft = new Draft(EDIT_ELEMENT, options)
-      const body = await bodyOf(draft, elementChange, change, '')
-      draft.finish()
-      if (saysNothing(body)) return null
-      return writeOne(transport, EDIT_ELEMENT, elementShape, { path: { list_id, element_id: id }, body })
+      const build = async () => {
+        const draft = new Draft(EDIT_ELEMENT, options)
+        const body = await bodyOf(draft, elementChange, change, '')
+        draft.finish()
+        return body
+      }
+      return writeFresh(directory, build, async (body) =>
+        saysNothing(body)
+          ? null
+          : writeOne(transport, EDIT_ELEMENT, elementShape, { path: { list_id, element_id: id }, body }),
+      )
     },
 
     async updateMany(changes, options) {
-      const draft = new Draft(EDIT_ELEMENTS, options)
-      const body: { id: number }[] = []
-      for (const [index, { id, ...change }] of changes.entries()) {
-        // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
-        body.push({ id, ...(await bodyOf(draft, elementChange, change, `${index}.`)) })
+      const build = async () => {
+        const draft = new Draft(EDIT_ELEMENTS, options)
+        const body: { id: number }[] = []
+        for (const [index, { id, ...change }] of changes.entries()) {
+          // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
+          body.push({ id, ...(await bodyOf(draft, elementChange, change, `${index}.`)) })
+        }
+        draft.finish()
+        return body
       }
-      draft.finish()
-      return changeMany(transport, EDIT_ELEMENTS, { key: 'elements', path: { list_id }, body, isBatch: true })
+      return writeFresh(directory, build, (body) =>
+        changeMany(transport, EDIT_ELEMENTS, { key: 'elements', path: { list_id }, body, isBatch: true }),
+      )
     },
   }
 }
 
 function catalogBody<T extends CatalogChange>(draft: Draft, shape: z.ZodType<T>, input: unknown, at: string) {
   const { name, ...rest }: CatalogChange = draft.read(shape, input, at) ?? {}
-  return { ...rest, ...(name !== undefined && { name: draft.text(name, NAME_LIMIT, `${at}name`) }) }
+  return { ...rest, ...(name !== undefined && { name: draft.name(name, NAME_LIMIT, `${at}name`) }) }
 }
 
 const listRequest = (limit?: number) => ({

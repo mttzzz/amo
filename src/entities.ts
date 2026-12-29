@@ -17,10 +17,12 @@ import { Draft, NAME_LIMIT } from './inputs.ts'
 import { createLinks, type Links } from './links.ts'
 import { createNotes, type Notes } from './notes.ts'
 import { inRange, type Page, pagesOf, rangeQuery, type TimeRange } from './pages.ts'
-import { type Changed, changeMany, checked, checkId, getOne, saysNothing, writeMany } from './requests.ts'
+import { isSameNumber, numbersIn } from './phones.ts'
+import { type Changed, changeMany, checked, checkId, getOne, saysNothing, writeFresh, writeMany } from './requests.ts'
 import type { EntityType, FilledField } from './shapes/common.ts'
 import type { Field } from './shapes/setup.ts'
 import { softObject } from './shapes/soft.ts'
+import { orGiveUp } from './time.ts'
 import type { Transport } from './transport.ts'
 
 /* DEALS, CONTACTS AND COMPANIES. The three have the same methods and differ in what is linked to them. */
@@ -109,12 +111,14 @@ export interface Entities<T extends Card, Embeds extends string, New, Change, Fi
    * others all the same), `refused` (no right to it, or the account is over its plan), `unknown` (another one was refused,
    * and amo does not tell what became of this one: read it) or `nothing` (no change was named, so nothing was sent). A
    * wrong value writes none of them (`invalid`); one id twice is refused before the request, amo would write one of the two.
+   * **It does not wait for `addValues` or `update` of the same card**: those of one card take turns, this one does not.
    */
   updateMany: (changes: readonly (Change & { id: number })[], options?: WriteOptions) => Promise<Changed[]>
   /**
    * Adds phones, mails and options to what the card holds: a plain change replaces them all. `null`: all of them were
-   * there, nothing was sent. The card is read and written: calls of one client for one card wait for each other, but
-   * **what another program writes between the two is lost**. As any change it accepts an incoming request.
+   * there, nothing was sent. The card is read and written: `update` and `addValues` of one client for one card take
+   * turns, but **what another program writes between the two is lost**. As any change it accepts an incoming request. A
+   * field whose values amo hides from this key is `forbidden` (`masked`): the mask would be written over them.
    */
   addValues: (id: number, fields: FieldInputs, options?: WriteOptions) => Promise<Written | null>
   notes: (id: number) => Notes
@@ -171,48 +175,17 @@ const binned = softObject({
 export interface ByPhone<T extends Card, Embeds extends string> {
   /**
    * The cards one of whose phones is this number: the digits of the shorter spelling end the longer one, and no more than
-   * a country code or a trunk prefix (`8`, `0`, `00`, `80`) stands differently in front; an extension is apart, and a comma
-   * or a word divides two numbers in one value. `query` alone is a search and may put strangers first. **Better nobody than
-   * a stranger**: a number kept or asked without its area code is not found, nor two numbers divided by a space alone.
-   * Seven digits at least. What `with` names is there, as in `byIds`.
+   * a country code or a trunk prefix (`8`, `0`, `80`) stands differently in front; `00` is read as `+`, an extension is
+   * left out, and a comma or a word divides two numbers in one value (asked with two, who has either). `query` alone is a
+   * search and may put strangers first. **Better nobody than a stranger**: a number kept or asked without its area code is
+   * not found, nor two numbers divided by a space alone. Seven digits at least. What `with` names is there, as in `byIds`.
+   * Where nobody else has it and amo hides the phones of a card found from this key: `forbidden` (`masked`).
    */
   byPhone: <K extends Embeds = never>(phone: string, options?: With<K>) => Promise<Embedding<T, K>[]>
 }
 
-const LEAST_DIGITS = 7
-/* What may be dialled before a number in place of its country code. */
-const TRUNKS = ['00', '80', '8', '0']
-
-/* The numbers of one value or question, each as its digits alone; an extension is too short to be one. */
-const numbersIn = (value: string): string[] =>
-  value.split(/[\p{L},;/|#*\n]+/u).flatMap((part) => {
-    const digits = part.replaceAll(/\D/g, '')
-    return digits.length < LEAST_DIGITS ? [] : [digits]
-  })
-
-/* `number` ends `other`, and what `other` has before it is a country code, a trunk or both of an international call. */
-function ends(other: string, number: string): boolean {
-  if (number.length < LEAST_DIGITS || !other.endsWith(number)) return false
-  const front = other.slice(0, -number.length)
-  return front.length <= 3 || (front.startsWith('00') && front.length <= 5)
-}
-
-/** One number in two spellings. */
-function isSameNumber(one: string, other: string): boolean {
-  if (one.length <= other.length ? ends(other, one) : ends(one, other)) return true
-  return [
-    [one, other],
-    [other, one],
-  ].some(([dialled = '', full = '']) =>
-    TRUNKS.some(
-      (trunk) =>
-        dialled.startsWith(trunk) &&
-        /* `8` stands before ten digits, as in Russia and Kazakhstan: `812 000-00-01` without it is an area code. */
-        (trunk !== '8' || dialled.length === 11) &&
-        ends(full, dialled.slice(trunk.length)),
-    ),
-  )
-}
+/* amo finds a number by its end; so many digits are surely in every spelling of it. */
+const SEARCHED_DIGITS = 7
 
 const withQuery = (keys: readonly string[]) => ({ with: keys.length === 0 ? undefined : keys.join(',') })
 
@@ -240,19 +213,31 @@ function added(field: Field, filled: FilledField | undefined, given: NonNullable
   return values.length === held.length ? null : values
 }
 
-/** Reads and writes of one card one after another, within one client. */
-export type Turns = <T>(key: string, work: () => Promise<T>) => Promise<T>
+/** Reads and writes of one card one after another, within one client. A deadline ends the wait for the turn; a work
+ *  under way hears it itself and says what became of its write. */
+export type Turns = <T>(key: string, work: () => Promise<T>, signal?: AbortSignal) => Promise<T>
 
 export function createTurns(): Turns {
-  const last = new Map<string, Promise<unknown>>()
-  return (key, work) => {
-    const mine = (last.get(key) ?? Promise.resolve()).then(work, work)
-    const leave = () => {
-      if (last.get(key) === mine) last.delete(key)
+  /* Settles when all who stand in the queue of the key are through; it never fails. */
+  const tails = new Map<string, Promise<void>>()
+  return async (key, work, signal) => {
+    const before = tails.get(key)
+    let leave: (() => void) | undefined
+    const mine = new Promise<void>((resolve) => {
+      leave = resolve
+    })
+    const tail = before ? before.then(() => mine) : mine
+    tails.set(key, tail)
+    try {
+      if (before) await orGiveUp(before, signal)
+      signal?.throwIfAborted()
+      return await work()
+    } finally {
+      leave?.()
+      void tail.finally(() => {
+        if (tails.get(key) === tail) tails.delete(key)
+      })
     }
-    last.set(key, mine)
-    void mine.then(leave, leave)
-    return mine
   }
 }
 
@@ -263,23 +248,33 @@ export function withPhones<T extends Card, Embeds extends string, New, Change>(
   return {
     ...entities,
     async byPhone<K extends Embeds = never>(phone: string, options?: With<K>) {
-      const [asked] = numbersIn(phone)
-      if (asked === undefined) {
+      const asked = numbersIn(phone)
+      if (asked.length === 0) {
         throw new AmoError('invalid', { operation, faults: [{ path: 'phone', code: 'too_short' }] })
       }
-      const found: Embedding<T, K>[] = []
-      /* amo's search finds a number by its end: the shortest end that is surely of every spelling. */
-      for await (const { items, rejected } of entities.pages<K>({
-        query: asked.slice(-LEAST_DIGITS),
-        with: options?.with,
-      })) {
-        if (rejected.length > 0) {
-          throw new AmoError('unavailable', { operation, faults: [{ path: '_embedded', code: 'unreadable' }] })
+      const found = new Map<number, Embedding<T, K>>()
+      let isHidden = false
+      for (const number of asked) {
+        /* amo's search finds a number by its end: the shortest end that is surely of every spelling. */
+        const query = number.digits.slice(-SEARCHED_DIGITS)
+        // oxlint-disable-next-line no-await-in-loop -- one search for each number, one after another
+        for await (const { items, rejected } of entities.pages<K>({ query, with: options?.with })) {
+          if (rejected.length > 0) {
+            throw new AmoError('unavailable', { operation, faults: [{ path: '_embedded', code: 'unreadable' }] })
+          }
+          const isIt = (value: string) => numbersIn(value).some((other) => isSameNumber(number, other))
+          for (const card of items) {
+            if (card.custom_fields_values?.some((one) => one.field_code === 'PHONE' && one.is_masked)) isHidden = true
+            else if (phonesOf(card).some(isIt)) found.set(card.id, card)
+          }
         }
-        const isIt = (value: string) => numbersIn(value).some((number) => isSameNumber(asked, number))
-        found.push(...items.filter((card) => phonesOf(card).some(isIt)))
       }
-      return found
+      /* A card whose phones are hidden may be the owner: «nobody» would make a second card of him. */
+      if (found.size === 0 && isHidden) {
+        const faults = [{ path: 'custom_fields_values', code: 'masked' }]
+        throw new AmoError('forbidden', { operation, faults })
+      }
+      return [...found.values()]
     },
   }
 }
@@ -333,6 +328,7 @@ export function createEntities<
     const parts = Object.entries({ first_name, last_name }).filter(([, value]) => value !== undefined)
     if (parts.length === 1) draft.fault(`${at}${first_name === undefined ? 'first_name' : 'last_name'}`, 'both_names')
     if (parts.length > 0 && plain.name !== undefined) draft.fault(`${at}name`, 'name_or_parts')
+    draft.renamed(plain.name, at)
     const add = draft.tags(tags?.add ?? [], `${at}tags.add`)
     const remove = draft.tags(tags?.remove ?? [], `${at}tags.remove`)
     return {
@@ -343,19 +339,25 @@ export function createEntities<
     }
   }
 
-  async function update(id: number, change: Change, options?: WriteOptions): Promise<Written | null> {
-    checkId(operations.edit, id)
+  async function editedBody(change: unknown, options?: WriteOptions) {
     const draft = new Draft(operations.edit, options)
     const body = await changeBody(draft, change, '')
     draft.finish()
+    return body
+  }
+
+  /** `null`: the body says nothing, and nothing is sent. */
+  async function edit(id: number, body: object): Promise<Written | null> {
     if (saysNothing(body)) return null
     return readBody(written, operations.edit, await transport.send(operations.edit, { path: { id }, body }))
   }
 
-  async function addTo(id: number, fields: FieldInputs, options?: WriteOptions): Promise<Written | null> {
+  /** What `addValues` writes: the card as it is now with `fields` added. An empty body: all of them are there. */
+  async function addedBody(id: number, fields: FieldInputs, options?: WriteOptions): Promise<object> {
     const card = await getCard(id, [])
     if (!card) throw new AmoError('not_found', { operation: operations.get })
     const faults: Fault[] = []
+    const hidden: Fault[] = []
     const more: Record<string, FieldInput> = {}
     for (const [key, input] of Object.entries(fields)) {
       // oxlint-disable-next-line no-await-in-loop -- the dictionary is asked once and then answers from memory
@@ -376,16 +378,20 @@ export function createEntities<
             await directory.encode(type, { [field.id]: input }, options)
       faults.push(...problems.map(({ code }) => ({ path: `fields.${key}`, code, name: field.name })))
       const filled = card.custom_fields_values?.find(({ field_id }) => field_id === field.id)
+      if (filled?.is_masked) hidden.push({ path: `fields.${key}`, code: 'masked', name: field.name })
       const values = added(field, filled, encoded[0]?.values ?? [])
       if (values) more[field.id] = values
     }
     if (faults.length > 0) throw new AmoError('invalid', { operation: operations.edit, faults })
-    if (saysNothing(more)) return null
+    if (hidden.length > 0) throw new AmoError('forbidden', { operation: operations.edit, faults: hidden })
+    if (saysNothing(more)) return {}
     const draft = new Draft(operations.edit, options)
     const body = await draft.entity(directory, type, { fields: more })
     draft.finish()
-    return readBody(written, operations.edit, await transport.send(operations.edit, { path: { id }, body }))
+    return body
   }
+
+  const inTurn = <R>(id: number, work: () => Promise<R>) => turns(`${type}:${id}`, work, transport.signal)
 
   return {
     ...createLinks(transport, type),
@@ -434,39 +440,70 @@ export function createEntities<
     },
 
     async create(input, options) {
-      const draft = new Draft(operations.add, options)
-      const body = await newBody(draft, input, '')
-      draft.finish()
-      const answer = await transport.send(operations.add, { body: [body] })
-      const [card] = readList(type, operations.add, answer).elements
-      return readBody(created, operations.add, { ...answer, body: card })
+      const build = async () => {
+        const draft = new Draft(operations.add, options)
+        const body = await newBody(draft, input, '')
+        draft.finish()
+        return body
+      }
+      return writeFresh(directory, build, async (body) => {
+        const answer = await transport.send(operations.add, { body: [body] })
+        const [card] = readList(type, operations.add, answer).elements
+        return readBody(created, operations.add, { ...answer, body: card })
+      })
     },
 
     async createMany(inputs, options) {
-      const draft = new Draft(operations.add, options)
-      const body: object[] = []
-      for (const [index, input] of inputs.entries()) {
-        // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
-        body.push(await newBody(draft, input, `${index}.`))
+      const build = async () => {
+        const draft = new Draft(operations.add, options)
+        const body: object[] = []
+        for (const [index, input] of inputs.entries()) {
+          // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
+          body.push(await newBody(draft, input, `${index}.`))
+        }
+        draft.finish()
+        return body
       }
-      draft.finish()
-      return writeMany(transport, operations.add, { key: type, shape: created, body, isBatch: true })
+      return writeFresh(directory, build, (body) =>
+        writeMany(transport, operations.add, { key: type, shape: created, body, isBatch: true }),
+      )
     },
 
-    update,
+    async update(id, change, options) {
+      checkId(operations.edit, id)
+      return inTurn(id, () =>
+        writeFresh(
+          directory,
+          () => editedBody(change, options),
+          (body) => edit(id, body),
+        ),
+      )
+    },
 
     async updateMany(changes, options) {
-      const draft = new Draft(operations.editMany, options)
-      const body: { id: number }[] = []
-      for (const [index, { id, ...change }] of changes.entries()) {
-        // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
-        body.push({ id, ...(await changeBody(draft, change, `${index}.`)) })
+      const build = async () => {
+        const draft = new Draft(operations.editMany, options)
+        const body: { id: number }[] = []
+        for (const [index, { id, ...change }] of changes.entries()) {
+          // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
+          body.push({ id, ...(await changeBody(draft, change, `${index}.`)) })
+        }
+        draft.finish()
+        return body
       }
-      draft.finish()
-      return changeMany(transport, operations.editMany, { key: type, body, isBatch: true })
+      return writeFresh(directory, build, (body) =>
+        changeMany(transport, operations.editMany, { key: type, body, isBatch: true }),
+      )
     },
 
-    addValues: (id, fields, options) => turns(`${type}:${id}`, () => addTo(id, fields, options)),
+    addValues: (id, fields, options) =>
+      inTurn(id, () =>
+        writeFresh(
+          directory,
+          () => addedBody(id, fields, options),
+          (body) => edit(id, body),
+        ),
+      ),
 
     notes: (id) => createNotes(transport, type, id),
   }

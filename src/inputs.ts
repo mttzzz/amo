@@ -5,7 +5,7 @@ import type { FieldEncoder } from './directory.ts'
 import { AmoError, type Fault } from './errors.ts'
 import type { FieldInputs, WriteOptions } from './fields.ts'
 import type { FieldsOf } from './shapes/common.ts'
-import { keepable } from './text.ts'
+import { keepable, trimmed } from './text.ts'
 
 /* WHAT IS WRITTEN. amo swallows a key it does not know in silence, so the keys are ours to check. */
 
@@ -90,6 +90,9 @@ export interface Existing {
 }
 const existing = z.strictObject({ id: z.int().positive() })
 
+/* Nothing of it is left at amo. */
+const isBlank = (text: string): boolean => keepable(text).trim() === ''
+
 /** One write being put together: every part adds its faults, then all of them are told at once. */
 export class Draft {
   readonly #operation: string
@@ -113,7 +116,7 @@ export class Draft {
     this.#faults.push({ path, code })
   }
 
-  /** A text of limited length; one of nothing but emoji is empty to amo. */
+  /** A text of limited length; one of nothing but blanks and emoji is empty to amo: a fault, never left out in silence. */
   text(given: string, max: number, path: string): string {
     const value = keepable(given)
     if (value.trim() === '') this.#faults.push({ path, code: 'empty' })
@@ -122,12 +125,23 @@ export class Draft {
     return value.slice(0, max)
   }
 
-  /** Tags of a card in amo's words; a long name amo would cut in silence. */
-  tags(names: readonly string[], path: string): { name: string }[] {
-    return tagNames(names).map(({ name }) => ({ name: this.text(name, NAME_LIMIT, path) }))
+  /** The name of a card or element: amo keeps it without the spaces around, and compares it as sent. */
+  name(given: string, max: number, path: string): string {
+    return this.text(trimmed(keepable(given)), max, path)
   }
 
-  /** A deal, contact, company or buyer in amo's words. */
+  /** Tags of a card in amo's words, as they are: amo keeps their spaces. A long name it would cut in silence. */
+  tags(names: readonly string[], path: string): { name: string }[] {
+    return names.map((name) => ({ name: this.text(name, NAME_LIMIT, path) }))
+  }
+
+  /** A change to a name of nothing would leave the former one without a word. */
+  renamed(name: string | undefined, at: string): void {
+    if (name !== undefined && isBlank(name)) this.fault(`${at}name`, 'empty')
+  }
+
+  /** A deal, contact, company or buyer in amo's words. A new one is not refused for a name or a tag of nothing: whoever
+   *  has typed an emoji for his name into a form is a client all the same. amo names a deal itself. */
   async entity(
     directory: FieldEncoder,
     entity: FieldsOf,
@@ -136,13 +150,13 @@ export class Draft {
     links: Body = {},
   ): Promise<Body> {
     const { name, first_name, last_name, fields = {}, tags, ...plain } = input
-    /* A deal without a name gets one from amo. */
-    const names = Object.entries({ name, first_name, last_name })
-      .filter(([, value]) => value !== undefined && keepable(value).trim() !== '')
-      .map(([key, value = '']) => [key, this.text(value, NAME_LIMIT, at + key)])
+    const names = Object.entries({ name, first_name, last_name }).flatMap(([key, value]) =>
+      value === undefined || isBlank(value) ? [] : [[key, this.name(value, NAME_LIMIT, at + key)]],
+    )
     const { encoded, problems } = await directory.encode(entity, fields, this.#options)
     this.#add(at, problems)
-    const embedded = { ...links, ...(tags && { tags: this.tags(tags, `${at}tags`) }) }
+    const told = tags?.filter((one) => !isBlank(one))
+    const embedded = { ...links, ...(told && { tags: this.tags(told, `${at}tags`) }) }
     return {
       ...plain,
       ...Object.fromEntries(names),

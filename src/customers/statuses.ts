@@ -6,7 +6,7 @@ import type { FieldInputs, WriteOptions } from '../fields.ts'
 import { Draft } from '../inputs.ts'
 import { everyOf, type Page, pagesOf } from '../pages.ts'
 import { STAGE_COLOURS } from '../pipelines.ts'
-import { checkId, getNamed, removeOne, saysNothing, writeMany, writeOne } from '../requests.ts'
+import { checkId, getNamed, removeOne, saysNothing, writeFresh, writeMany, writeOne } from '../requests.ts'
 import { filledFieldShape, selfLinks } from '../shapes/common.ts'
 import { extra, softObject } from '../shapes/soft.ts'
 import { type BuyersSwitch, switchedOff } from './switch.ts'
@@ -229,14 +229,19 @@ export function createSegments({ transport }: BuyersSwitch, directory: Directory
   }
 
   async function createMany(inputs: readonly SegmentInput[], options?: WriteOptions): Promise<Segment[]> {
-    const draft = new Draft(SEGMENT_ADD, options)
-    const body: object[] = []
-    for (const [place, input] of inputs.entries()) {
-      // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
-      body.push(await bodyOf(draft, segmentInput, input, inputs.length === 1 ? '' : `${place}.`))
+    const build = async () => {
+      const draft = new Draft(SEGMENT_ADD, options)
+      const body: object[] = []
+      for (const [place, input] of inputs.entries()) {
+        // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
+        body.push(await bodyOf(draft, segmentInput, input, inputs.length === 1 ? '' : `${place}.`))
+      }
+      draft.finish()
+      return body
     }
-    draft.finish()
-    return writeMany(transport, SEGMENT_ADD, { key: 'segments', shape: segmentShape, body })
+    return writeFresh(directory, build, (body) =>
+      writeMany(transport, SEGMENT_ADD, { key: 'segments', shape: segmentShape, body }),
+    )
   }
 
   return {
@@ -254,11 +259,15 @@ export function createSegments({ transport }: BuyersSwitch, directory: Directory
     createMany,
     async update(segment, change, options) {
       checkId(SEGMENT_EDIT, segment)
-      const draft = new Draft(SEGMENT_EDIT, options)
-      const body = await bodyOf(draft, segmentChange, change, '')
-      draft.finish()
-      if (saysNothing(body)) return null
-      return writeOne(transport, SEGMENT_EDIT, segmentShape, { path: { id: segment }, body })
+      const build = async () => {
+        const draft = new Draft(SEGMENT_EDIT, options)
+        const body = await bodyOf(draft, segmentChange, change, '')
+        draft.finish()
+        return body
+      }
+      return writeFresh(directory, build, async (body) =>
+        saysNothing(body) ? null : writeOne(transport, SEGMENT_EDIT, segmentShape, { path: { id: segment }, body }),
+      )
     },
     async remove(segment) {
       checkId(SEGMENT_DROP, segment)

@@ -1,6 +1,7 @@
 import { z } from '#zod'
 
 import { faultsOf, readAll, readBody, readList } from './answers.ts'
+import type { Directory } from './directory.ts'
 import { AmoError, isAmoError } from './errors.ts'
 import { reasonOf } from './never-sent.ts'
 import { elementOf } from './refusal.ts'
@@ -25,6 +26,34 @@ export function checked<T>(operation: string, shape: z.ZodType<T>, input: unknow
   const { success, data, error } = shape.safeParse(input)
   if (!success) throw new AmoError('invalid', { operation, faults: faultsOf(error) })
   return data
+}
+
+/* A field or an option of a field, wherever in the request it stands. */
+const FIELD_PATH = /(?:^|\.)custom_fields_values\.\d+\./u
+
+/**
+ * A write of custom fields, built from the lists of fields as they are remembered. When amo refuses a field or an option
+ * in it (seen: nothing of such a request is written, however many it holds), the lists are forgotten, the body is built
+ * anew and, if that makes another one, sent once more: somebody has changed the fields since they were read.
+ */
+export async function writeFresh<B, T>(
+  directory: Pick<Directory, 'forget'>,
+  build: () => Promise<B>,
+  send: (body: B) => Promise<T>,
+): Promise<T> {
+  const body = await build()
+  try {
+    return await send(body)
+  } catch (error) {
+    const isStale =
+      isAmoError(error, 'invalid') &&
+      error.faults.some(({ path, code }) => code === 'NotSupportedChoice' && FIELD_PATH.test(path))
+    if (!isStale) throw error
+    await directory.forget('fields')
+    const anew = await build()
+    if (JSON.stringify(anew) === JSON.stringify(body)) throw error
+    return send(anew)
+  }
 }
 
 /** A thing by its id. `null`: there is none, which most methods of amo say by 204. A 404 there is a fault of amo's. */
@@ -70,6 +99,7 @@ export const writeOne = async <T>(
 /* amo takes no more at once. For cards its gateway gives up after 20 seconds: 50 are wiser (docs/facts.md). */
 const MOST = 250
 const marked = softObject({ request_id: z.coerce.number().int() })
+const idShape = softObject({ id: z.int() })
 
 function checkSome(operation: string, body: readonly object[], most: number): void {
   if (body.length <= most) return
@@ -129,10 +159,11 @@ export async function writeMany<T>(
   })
   const { elements } = readList(key, operation, answer)
   if (elements.length !== body.length) {
+    const made = elements.flatMap((element) => idShape.safeParse(element).data?.id ?? [])
     throw new AmoError('unknown_outcome', {
       operation,
       status: answer.status,
-      faults: [{ path: key, code: 'not_all' }],
+      faults: [...made.map((id) => ({ path: 'id', code: String(id) })), { path: key, code: 'not_all' }],
     })
   }
   /* amo marks each with its place in the request, and does not promise the order. */

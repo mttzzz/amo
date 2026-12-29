@@ -1,7 +1,7 @@
 import { z } from '#zod'
 
 import { readBody } from './answers.ts'
-import type { FieldEncoder } from './directory.ts'
+import type { Directory, FieldEncoder } from './directory.ts'
 import { AmoError, isAmoError } from './errors.ts'
 import type { WriteOptions } from './fields.ts'
 import {
@@ -13,9 +13,11 @@ import {
   type LeadInput,
   seconds,
 } from './inputs.ts'
+import { reasonOf } from './never-sent.ts'
 import { type Page, pagesOf } from './pages.ts'
-import { afterWrite, checked } from './requests.ts'
+import { checked, getOne, writeFresh } from './requests.ts'
 import { type Incoming, incomingShape } from './shapes/incoming.ts'
+import { softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* INCOMING REQUESTS («Неразобранное»): a deal nobody has taken yet, with its contact and company. */
@@ -140,7 +142,42 @@ const known = ({ uid, _embedded: { leads, contacts } }: Incoming): AddedRequest 
 const unseen = (operation: string): AmoError =>
   new AmoError('unknown_outcome', { operation, faults: [{ path: 'source_uid', code: 'duplicate' }] })
 
-export function createUnsorted(transport: Transport, directory: FieldEncoder): Unsorted {
+/* Whatever stops the look, or the second sending, what amo said first stands: it keeps the fault `duplicate`. */
+async function afterDuplicate<T>(operation: string, look: () => Promise<T>): Promise<T> {
+  try {
+    return await look()
+  } catch (error) {
+    const { faults: first } = unseen(operation)
+    if (!isAmoError(error)) {
+      throw new AmoError('unknown_outcome', { operation, faults: first, reason: reasonOf(error) })
+    }
+    const { status, faults, kind, reason } = error
+    if (faults.some(({ path, code }) => path === 'source_uid' && code === 'duplicate')) throw error
+    throw new AmoError('unknown_outcome', {
+      operation,
+      status,
+      faults: [...first, ...faults],
+      reason: kind === 'unknown_outcome' ? reason : kind,
+    })
+  }
+}
+
+const cardNames = softObject({
+  name: z.string().nullish(),
+  first_name: z.string().nullish(),
+  last_name: z.string().nullish(),
+  price: z.number().nullish(),
+})
+const NAMES = ['name', 'first_name', 'last_name'] as const
+const CARDS = {
+  leads: 'GET /api/v4/leads/{id}',
+  contacts: 'GET /api/v4/contacts/{id}',
+  companies: 'GET /api/v4/companies/{id}',
+} as const
+/* The cards of a request as they were sent. */
+type Sent = Partial<Record<keyof typeof CARDS, readonly (Record<string, unknown> | undefined)[]>>
+
+export function createUnsorted(transport: Transport, directory: Pick<Directory, 'forget'> & FieldEncoder): Unsorted {
   async function* pages(options: { category?: readonly (typeof CATEGORIES)[number][] } = {}) {
     const { category } = checked(LIST, pagesShape, options)
     yield* pagesOf(transport, {
@@ -152,22 +189,50 @@ export function createUnsorted(transport: Transport, directory: FieldEncoder): U
     })
   }
 
-  /** What amo holds already, looked for among the requests not older than `since`; `isOther`: somebody else's that amo
-   *  takes for the same. */
+  /** What amo holds already, looked for among the requests not older than `since`: ours (`held`), or else the `others`
+   *  it may have taken ours for. `isWhole: false`: some of the list could not be read. */
   async function find(
     category: 'forms' | 'sip',
     since: number,
     isIt: (one: Incoming) => boolean,
     isOther: (one: Incoming) => boolean = () => false,
-  ): Promise<AddedRequest | 'other' | null> {
-    let hasOther = false
-    for await (const { items } of pages({ category: [category] })) {
+  ): Promise<{ held: AddedRequest | null; others: Incoming[]; isWhole: boolean }> {
+    const others: Incoming[] = []
+    let isWhole = true
+    for await (const { items, rejected } of pages({ category: [category] })) {
       const found = items.find(isIt)
-      if (found) return known(found)
-      hasOther ||= items.some(isOther)
+      if (found) return { held: known(found), others, isWhole }
+      others.push(...items.filter(isOther))
+      isWhole &&= rejected.length === 0
       if (items.some(({ created_at }) => created_at < since)) break
     }
-    return hasOther ? 'other' : null
+    return { held: null, others, isWhole }
+  }
+
+  const cardOf = (kind: keyof typeof CARDS, card: number) =>
+    getOne(transport, CARDS[kind], cardNames, { path: { id: card } })
+
+  /** Whether amo may have taken the form `sent` for `one`: it calls two forms one only when the names of their cards and
+   *  the sum are the same, so a neighbour with others is not what it holds. */
+  async function isAlike(one: Incoming, sent: Sent): Promise<boolean> {
+    for (const kind of ['leads', 'contacts', 'companies'] as const) {
+      const mine = sent[kind]?.[0]
+      if (!mine) continue
+      const held = one._embedded[kind]?.[0]?.id
+      if (held === undefined) return false
+      if (mine.id === held) continue
+      // oxlint-disable-next-line no-await-in-loop -- the first card that differs ends the comparison
+      const theirs = await cardOf(kind, held)
+      if (!theirs) return false
+      if (typeof mine.id === 'number') {
+        /* Of a card that is there already amo compares its own name. */
+        // oxlint-disable-next-line no-await-in-loop -- as above
+        const own = await cardOf(kind, mine.id)
+        if (!own || own.name !== theirs.name) return false
+      } else if (NAMES.some((key) => mine[key] !== undefined && mine[key] !== theirs[key])) return false
+      if (kind === 'leads' && (mine.price ?? 0) !== (theirs.price ?? 0)) return false
+    }
+    return true
   }
 
   async function prepare<T>(
@@ -205,8 +270,11 @@ export function createUnsorted(transport: Transport, directory: FieldEncoder): U
 
   return {
     async addForm(input, options) {
-      const body = await prepare(FORM, formShape, input, options)
-      const made = await send(FORM, body)
+      const { body, made } = await writeFresh(
+        directory,
+        () => prepare(FORM, formShape, input, options),
+        async (built) => ({ body: built, made: await send(FORM, built) }),
+      )
       if (made) return made
       const { source_uid, created_at, metadata } = input
       const marked = `${metadata.form_id}/${source_uid}`
@@ -217,28 +285,41 @@ export function createUnsorted(transport: Transport, directory: FieldEncoder): U
         (one.metadata?.form_id === metadata.form_id || one.metadata?.form_id === marked)
       const isNamesake = (one: Incoming): boolean =>
         one.created_at === created_at && one.metadata?.form_id === metadata.form_id
-      return afterWrite(FORM, async () => {
-        const held = await find('forms', created_at, isMine, isNamesake)
-        if (held === null) throw unseen(FORM)
-        if (held !== 'other') return held
+      return afterDuplicate(FORM, async () => {
+        const { held, others, isWhole } = await find('forms', created_at, isMine, isNamesake)
+        if (held) return held
+        /* A request that cannot be read may be ours. */
+        if (!isWhole) throw unseen(FORM)
+        let isTaken = false
+        for (const other of others) {
+          // oxlint-disable-next-line no-await-in-loop -- one that is alike is enough
+          if (await isAlike(other, body._embedded)) {
+            isTaken = true
+            break
+          }
+        }
+        if (!isTaken) throw unseen(FORM)
         const second = { ...body, metadata: { ...metadata, form_id: marked } }
-        const again = (await send(FORM, second)) ?? (await find('forms', created_at, isMine))
-        if (again === null || again === 'other') throw unseen(FORM)
+        const again = (await send(FORM, second)) ?? (await find('forms', created_at, isMine)).held
+        if (!again) throw unseen(FORM)
         return again
       })
     },
     async addCall(input, options) {
-      const body = await prepare(CALL, callShape, input, options)
-      const made = await send(CALL, body)
+      const { made } = await writeFresh(
+        directory,
+        () => prepare(CALL, callShape, input, options),
+        async (built) => ({ made: await send(CALL, built) }),
+      )
       if (made) return made
       const { from, phone, called_at, service_code } = input.metadata
       const isMine = ({ source_uid, metadata }: Incoming): boolean =>
         Number(metadata?.called_at) === called_at &&
         metadata?.service_code === service_code &&
         (source_uid === input.source_uid || (metadata.phone === phone && metadata.from === from))
-      return afterWrite(CALL, async () => {
-        const held = await find('sip', Math.min(input.created_at ?? called_at, called_at), isMine)
-        if (held === null || held === 'other') throw unseen(CALL)
+      return afterDuplicate(CALL, async () => {
+        const { held } = await find('sip', Math.min(input.created_at ?? called_at, called_at), isMine)
+        if (!held) throw unseen(CALL)
         return held
       })
     },

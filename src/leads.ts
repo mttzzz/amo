@@ -19,7 +19,7 @@ import {
   type LinkedLeadInput,
 } from './inputs.ts'
 import { type Subscriber, subscribersOf } from './links.ts'
-import { placed } from './requests.ts'
+import { placed, writeFresh } from './requests.ts'
 import { type Lead, leadShape } from './shapes/cards.ts'
 import type { Transport } from './transport.ts'
 import { callMetadata, formMetadata } from './unsorted.ts'
@@ -147,20 +147,29 @@ export function createLeads(transport: Transport, directory: Directory & FieldEn
       const faults = [{ path: '', code: 'too_many', max: COMPLEX_AT_ONCE }]
       throw new AmoError('invalid', { operation: COMPLEX, faults })
     }
-    const draft = new Draft(COMPLEX, options)
-    const body: object[] = []
-    for (const [index, input] of inputs.entries()) {
-      // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
-      body.push(await complexBody(draft, input, isOne ? '' : `${index}.`))
+    const build = async () => {
+      const draft = new Draft(COMPLEX, options)
+      const body: object[] = []
+      for (const [index, input] of inputs.entries()) {
+        // oxlint-disable-next-line no-await-in-loop -- the faults are noted in the order of the input
+        body.push(await complexBody(draft, input, isOne ? '' : `${index}.`))
+      }
+      draft.finish()
+      return body
     }
-    draft.finish()
-    const answer = await transport.send(COMPLEX, { body }).catch((error: unknown) => {
-      throw isOne ? error : placed(error)
-    })
+    const answer = await writeFresh(directory, build, (body) =>
+      transport.send(COMPLEX, { body }).catch((error: unknown) => {
+        throw isOne ? error : placed(error)
+      }),
+    )
     const made = readBody(complexAnswer, COMPLEX, answer)
     return inputs.map(({ contact, company }, index): ComplexAnswer => {
       const one = made.find(({ request_id }) => request_id.includes(index))
-      if (!one) throw new AmoError('unknown_outcome', { operation: COMPLEX, status: answer.status })
+      if (!one) {
+        /* The deals amo has named are made. */
+        const faults = made.map(({ id }) => ({ path: 'id', code: String(id) }))
+        throw new AmoError('unknown_outcome', { operation: COMPLEX, status: answer.status, faults })
+      }
       const { id, contact_id, company_id, merged } = one
       /* For several deals amo repeats the contact of one of them at those that have none or one that was there, and names no
          company that was there. What was asked for is known here; only a merged request is amo's own story. */

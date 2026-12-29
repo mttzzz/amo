@@ -89,6 +89,7 @@ export interface Entities<T extends Card, Embeds extends string, New, Change, Fi
    * others all the same), `refused` (no right to it, or the account is over its plan), `unknown` (another one was refused,
    * and amo does not tell what became of this one: read it) or `nothing` (no change was named, so nothing was sent). A
    * wrong value writes none of them (`invalid`); one id twice is refused before the request, amo would write one of the two.
+   * **It does not wait for `addValues` or `update` of the same card**: those of one card take turns, this one does not.
    */
   updateMany: (
     changes: readonly (Change & {
@@ -98,8 +99,9 @@ export interface Entities<T extends Card, Embeds extends string, New, Change, Fi
   ) => Promise<Changed[]>
   /**
    * Adds phones, mails and options to what the card holds: a plain change replaces them all. `null`: all of them were
-   * there, nothing was sent. The card is read and written: calls of one client for one card wait for each other, but
-   * **what another program writes between the two is lost**. As any change it accepts an incoming request.
+   * there, nothing was sent. The card is read and written: `update` and `addValues` of one client for one card take
+   * turns, but **what another program writes between the two is lost**. As any change it accepts an incoming request. A
+   * field whose values amo hides from this key is `forbidden` (`masked`): the mask would be written over them.
    */
   addValues: (id: number, fields: FieldInputs, options?: WriteOptions) => Promise<Written | null>
   notes: (id: number) => Notes
@@ -108,14 +110,16 @@ export interface Entities<T extends Card, Embeds extends string, New, Change, Fi
 export interface ByPhone<T extends Card, Embeds extends string> {
   /**
    * The cards one of whose phones is this number: the digits of the shorter spelling end the longer one, and no more than
-   * a country code or a trunk prefix (`8`, `0`, `00`, `80`) stands differently in front; an extension is apart, and a comma
-   * or a word divides two numbers in one value. `query` alone is a search and may put strangers first. **Better nobody than
-   * a stranger**: a number kept or asked without its area code is not found, nor two numbers divided by a space alone.
-   * Seven digits at least. What `with` names is there, as in `byIds`.
+   * a country code or a trunk prefix (`8`, `0`, `80`) stands differently in front; `00` is read as `+`, an extension is
+   * left out, and a comma or a word divides two numbers in one value (asked with two, who has either). `query` alone is a
+   * search and may put strangers first. **Better nobody than a stranger**: a number kept or asked without its area code is
+   * not found, nor two numbers divided by a space alone. Seven digits at least. What `with` names is there, as in `byIds`.
+   * Where nobody else has it and amo hides the phones of a card found from this key: `forbidden` (`masked`).
    */
   byPhone: <K extends Embeds = never>(phone: string, options?: With<K>) => Promise<Embedding<T, K>[]>
 }
-/** Reads and writes of one card one after another, within one client. */
-export type Turns = <T>(key: string, work: () => Promise<T>) => Promise<T>
+/** Reads and writes of one card one after another, within one client. A deadline ends the wait for the turn; a work
+ *  under way hears it itself and says what became of its write. */
+export type Turns = <T>(key: string, work: () => Promise<T>, signal?: AbortSignal) => Promise<T>
 // oxlint-disable-next-line unicorn/require-module-specifiers -- else a declaration file exports all it declares.
 export {}

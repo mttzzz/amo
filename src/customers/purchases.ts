@@ -6,7 +6,6 @@ import { type Page, pagesOf } from '../pages.ts'
 import { checked, checkId, getNamed, removeOne, writeMany, writeOne } from '../requests.ts'
 import { elementLinks, selfLinks } from '../shapes/common.ts'
 import { extra, softObject } from '../shapes/soft.ts'
-import { keepable } from '../text.ts'
 import type { Parts, Transport } from '../transport.ts'
 
 /* PURCHASES OF BUYERS AND THEIR BONUS POINTS. Money: nothing here may be sent twice without a look (docs/client.md). Every
@@ -134,7 +133,7 @@ export function createTransactions(transport: Transport): Transactions {
         const { catalog_elements, comment, ...rest } = draft.read(transactionInput, input, at) ?? {}
         return {
           ...rest,
-          ...(comment !== undefined && { comment: keepable(comment) }),
+          ...(comment !== undefined && { comment: draft.text(comment, Number.POSITIVE_INFINITY, `${at}comment`) }),
           ...(catalog_elements && {
             _embedded: {
               catalog_elements: catalog_elements.map(({ id: element, ...metadata }) => ({ id: element, metadata })),
