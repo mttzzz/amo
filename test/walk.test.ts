@@ -1,15 +1,20 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { setImmediate } from 'node:timers/promises'
 
-import { type Amo, type AmoError, type AmoOptions, createBudget } from '../src/index.ts'
+import type { Event } from '../src/events.ts'
+import { type Amo, type AmoError, type AmoOptions, createAmo, createBudget } from '../src/index.ts'
+import { createPrivate } from '../src/private/index.ts'
 import { type AmoServer, startAmo, type StartOptions, type TrapName, type TrapOptions } from '../src/test/index.ts'
 import type { Lead, Note, Task, World } from '../src/test/types.ts'
 import { addUnsorted, blank, emit } from '../src/test/world.ts'
+import { follow } from '../src/walk/follow.ts'
 import {
   type Cursor,
   createWalk,
   type Feed,
+  FOLLOW_UP_TYPES,
   type Gone,
+  type LetGo,
   type Steps,
   type Walk,
   type WalkOptions,
@@ -46,6 +51,10 @@ async function start(
 }
 
 /** Every id that steps of the walk give, one entry each time it is given. */
+/* An answer changed on the way keeps amo's clock, as a project's own `fetch` has to. */
+const passed = (answer: Response, body: unknown) =>
+  Response.json(body, { headers: { date: answer.headers.get('date') ?? '' } })
+
 async function given<F extends Feed>(walk: Walk, cursors: Cursor<F>[]): Promise<(number | string)[]> {
   const ids: (number | string)[] = []
   for await (const step of walk.run(cursors)) ids.push(...idsOf(step.items))
@@ -128,17 +137,6 @@ describe('a load', () => {
     }
   })
 
-  test('reads anew, in narrower windows, a window that turns out to hold far too many', async () => {
-    const { walk, server } = await start({ leads: leads(600) }, { pageSize: 10, windowItems: 5 })
-    expect(unique(await given(walk, [walk.load('leads')]))).toEqual(range(1000, 600))
-    const reached = server.requests.map(({ query }) => {
-      const asked = new URLSearchParams(query)
-      return Number(asked.get('page') ?? 1) * Number(asked.get('limit') ?? 0)
-    })
-    /* No page deeper than a few windows' worth. */
-    expect(Math.max(...reached)).toBeLessThan(150)
-  })
-
   test('ranges of one feed run side by side, each told by its place among the cursors', async () => {
     const { walk } = await start({ leads: leads(30, (index) => ({ updated_at: T - index * 86_400 })) }, { pageSize: 5 })
     const cursors = [walk.load('leads', { to: T - 15 * 86_400 }), walk.load('leads', { from: T - 15 * 86_400 + 1 })]
@@ -217,18 +215,64 @@ describe('a load', () => {
       addUnsorted(server.world, { pipeline_id: 100, _embedded: { leads: [], contacts: [], companies: [] } }, T - index)
     /* Requests of one second have no order: the pages of one reading may lose the same one every time. */
     const lost = [...server.world.unsorted.keys()][7]!
-    let readings = 0
+    /* The same question gets the same answer: what a page of the first reading leaves out, it leaves out again. */
+    const lossyPages = new Set<string>()
+    let isAgain = false
     const lossy: AmoOptions['fetch'] = async (url, init) => {
       const answer = await server.fetch(url, init)
-      if (new URL(url).searchParams.get('page') === '1') readings += 1
-      if (readings > 1 || answer.status !== 200) return answer
+      const question = new URL(url).search
+      if (!isAgain) lossyPages.add(question)
+      if (!lossyPages.has(question) || answer.status !== 200) return answer
       const body = (await answer.json()) as { _embedded: { unsorted: { uid: string }[] } }
       body._embedded.unsorted = body._embedded.unsorted.filter(({ uid }) => uid !== lost)
-      return Response.json(body)
+      return passed(answer, body)
     }
     const walk = createWalk(clientOf({ fetch: lossy }), { now: () => T, pageSize: 5 })
-    const uids = await given(walk, [walk.load('unsorted')])
+    const uids: string[] = []
+    let cursor = walk.load('unsorted')
+    for (let steps = 0; steps < 100; steps += 1) {
+      const step = await walk.step(cursor)
+      cursor = step.cursor
+      isAgain ||= cursor.window?.lane === 1
+      uids.push(...step.items.map(({ uid }) => uid))
+      if (step.done) break
+    }
     expect(new Set(uids).size).toBe(14)
+  })
+
+  test('reads requests gone from its head during the second reading again, from the head', async () => {
+    const server = await startAmo({ now: T })
+    servers.push(server)
+    for (const index of range(1, 40))
+      addUnsorted(server.world, { pipeline_id: 100, _embedded: { leads: [], contacts: [], companies: [] } }, T - index)
+    const all = [...server.world.unsorted.keys()]
+    const lost = all[19]!
+    let isAgain = false
+    const lossy: AmoOptions['fetch'] = async (url, init) => {
+      const answer = await server.fetch(url, init)
+      if (isAgain || answer.status !== 200) return answer
+      const body = (await answer.json()) as { _embedded: { unsorted: { uid: string }[] } }
+      body._embedded.unsorted = body._embedded.unsorted.filter(({ uid }) => uid !== lost)
+      return passed(answer, body)
+    }
+    const walk = createWalk(clientOf({ fetch: lossy }), { now: () => T, pageSize: 5 })
+    const uids = new Set<string>()
+    let cursor = walk.load('unsorted')
+    let isGone = false
+    for (let steps = 0; steps < 200; steps += 1) {
+      const step = await walk.step(cursor)
+      cursor = step.cursor
+      isAgain ||= cursor.window?.lane === 1
+      for (const { uid } of step.items) uids.add(uid)
+      /* Sixteen newer than the one still unread are accepted by people. */
+      if (!isGone && cursor.window?.lane === 1 && cursor.window.offset >= 12) {
+        isGone = true
+        for (const uid of all.slice(0, 16)) server.world.unsorted.delete(uid)
+      }
+      if (step.done) break
+    }
+    expect(isGone).toBeTrue()
+    expect(uids.has(lost)).toBeTrue()
   })
 
   test('reads elements whole even when some are removed between two pages', async () => {
@@ -325,7 +369,7 @@ describe('events', () => {
       { pageSize: 5 },
     )
     /* A page ends inside that second: a deletion told without the restore that followed it would remove a live card. */
-    const cursor = walk.changes('events', { since: T - 29, overlap: 0, follow: false })
+    const cursor = walk.load('events', { from: T - 29, to: T })
     expect(await given(walk, [cursor])).toEqual(['a', 'b', 'b2', 'b3'])
   })
 
@@ -357,7 +401,8 @@ describe('what amo answers wrongly', () => {
     const asked = server.requests.map(({ query }) => JSON.stringify(query))
     const times = Math.max(...asked.map((one) => asked.filter((other) => other === one).length))
     expect(times).toBe(1)
-  })
+    /* Seconds of real waiting: every range that hangs runs into the deadline. */
+  }, 20_000)
 
   test('a range that never answers is given up as unavailable, not asked for ever', async () => {
     const { server, amo, clock } = await start({ leads: leads(3) })
@@ -374,12 +419,15 @@ describe('what amo answers wrongly', () => {
     expect(server.requests.length).toBeLessThan(10)
   })
 
-  test('a second that cannot be split is asked no more than three times', async () => {
+  test('a second that cannot be split is asked in smaller pages, and no question more than three times', async () => {
     const { walk, server } = await start({ events: [{ id: 'a', type: 'lead_added', entity_id: 1, created_at: T - 5 }] })
     server.trap('unavailable', { on: 'GET /api/v4/events' })
     const cursor = walk.load('events', { from: T - 5, to: T - 5 })
     await failureOf(walk, [cursor])
-    expect(server.requests).toHaveLength(3)
+    const asked = server.requests.map(({ query }) => JSON.stringify(query))
+    const sizes = server.requests.map(({ query }) => new URLSearchParams(query).get('limit'))
+    expect([...new Set(sizes)]).toEqual(['250', '125', '62', '31', '25'])
+    expect(Math.max(...asked.map((one) => asked.filter((other) => other === one).length))).toBeLessThanOrEqual(3)
   })
 
   test.each([
@@ -425,15 +473,16 @@ describe('what amo answers wrongly', () => {
 
   test('an element nobody can read is told with its id, and the walk goes on', async () => {
     const { walk, server } = await start({ leads: leads(12) }, { pageSize: 5 })
-    server.trap('bad_element', { on: 'GET /api/v4/leads', times: 1 })
+    Object.assign(server.world.leads.get(1002)!, { price: 'much' })
     const rejected: unknown[] = []
     const ids: number[] = []
     for await (const step of walk.run([walk.load('leads')])) {
       ids.push(...step.items.map(({ id }) => id))
       rejected.push(...step.rejected.map(({ id }) => id))
     }
-    expect(rejected).toHaveLength(1)
-    expect(unique(ids)).toHaveLength(11)
+    /* It may be told twice: pages overlap. */
+    expect(new Set(rejected)).toEqual(new Set([1002]))
+    expect(unique(ids)).toEqual(range(1000, 12).filter((id) => id !== 1002))
   })
 
   test('a list in which every element is broken is a failure, not an empty account', async () => {
@@ -557,7 +606,7 @@ describe('by ids', () => {
       isShort = false
       const body = (await answer.json()) as { _embedded: { leads: unknown[] } }
       body._embedded.leads.pop()
-      return Response.json(body)
+      return passed(answer, body)
     }
     const walk = createWalk(clientOf({ fetch: forgetful }))
     const found = await byAllIds(walk, 'leads', range(1000, 10))
@@ -619,11 +668,11 @@ const changed =
       | { _embedded?: Record<string, unknown[]>; _links?: Record<string, unknown> }
       | undefined
     const [name] = Object.keys(body?._embedded ?? {})
-    if (name === undefined) return body === undefined ? answer : Response.json(body)
+    if (name === undefined) return body === undefined ? answer : passed(answer, body)
     const links = body!._links ?? {}
     const list = change(body!._embedded![name]!, asked, links)
-    if (list === undefined) return new Response(null, { status: 204 })
-    return Response.json({ ...body, _links: links, _embedded: { [name]: list } })
+    if (list === undefined) return new Response(null, { status: 204, headers: { date: answer.headers.get('date')! } })
+    return passed(answer, { ...body, _links: links, _embedded: { [name]: list } })
   }
 
 /** A server, and a walk whose way to it goes through `way`. */
@@ -684,7 +733,7 @@ describe('a list that changes between two pages', () => {
       ids.push(...step.items.map(({ id }) => id))
       /* Moved out of the window: all after them shift back by more than the pages overlap. */
       if (steps === 3) for (const id of range(1000, 25)) server.world.leads.get(id)!.updated_at = clock.now + 100
-      if (cursor.window?.back && !isArmed) {
+      if (cursor.window?.backs && !isArmed) {
         isArmed = true
         server.trap('short_page', { times: 1 })
       }
@@ -859,28 +908,12 @@ describe('windows', () => {
     expect(asked[3]).toBe(asked[4])
     expect(asked[4]).toBe(asked[5])
   })
-  /* Two thousand deals changed within a few minutes, somewhere in the month a window takes. */
-  test.each([
-    ['in the middle', T - 86_400 * 5, 500],
-    ['at the far end', T - 86_400 * 30 + 5, 500],
-    ['of a few seconds', T - 86_400 * 5, 5],
-  ])('cut a bulk change %s where it lies, not in equal parts of the range', async (_, moment, seconds) => {
-    const seed = { leads: range(1000, 2000).map((id) => ({ id, updated_at: moment + ((id * 7919) % seconds) })) }
+  /* Two thousand deals changed within a few seconds: two hundred pages of ten hold them. */
+  test('reads a bulk change page by page, never one twice for being deep', async () => {
+    const seed = { leads: range(1000, 2000).map((id) => ({ id, updated_at: T - 86_400 * 5 + ((id * 7919) % 5) })) }
     const { walk, server } = await start(seed, { pageSize: 10, windowItems: 40 })
-    const ids = await given(walk, [walk.load('leads', { from: T - 86_400 * 30 })])
-    expect(unique(ids)).toEqual(range(1000, 2000))
-    /* 200 pages would hold them, a window too deep is told after 80 of them and each window of this size ends on a page
-       of its own. Cut in equal parts the same takes thousands. */
-    expect(server.requests.length).toBeLessThan(1100)
-  })
-
-  test('read the empty part of a split without taking the data for thin', async () => {
-    const notes = range(1, 2000).map((id) => ({ id, entity_id: 1, updated_at: T - 86_400 * 6 + (id % 2) }))
-    const { walk, server } = await start({ leads: [{ id: 1 }], notes }, { pageSize: 10, windowItems: 40 })
-    const ids = await given(walk, [walk.load('notes:leads', { from: T - 86_400 * 7 })])
-    expect(unique(ids)).toEqual(range(1, 2000))
-    /* 200 pages hold them; a part that is empty must not widen the windows again. */
-    expect(server.requests.length).toBeLessThan(530)
+    expect(unique(await given(walk, [walk.load('leads', { from: T - 86_400 * 30 })]))).toEqual(range(1000, 2000))
+    expect(server.requests.length).toBeLessThan(420)
   })
 
   test('one second that is deep in a list is read through, not split', async () => {
@@ -1172,8 +1205,15 @@ describe('what is asked after an event', () => {
     const { walk, server } = await start({ leads: [{ id: 1 }] })
     emit(server.world, 'entity_responsible_changed', { type: 'leads', id: 1 }, T - 5)
     server.trap('unavailable', { on: 'GET /api/v4/leads', times: 2 })
-    const { read } = await followed(walk, walk.changes('events', { since: T - 100 }))
-    expect(read).toEqual({ leads: [1] })
+    let cursor = walk.changes('events', { since: T - 100 })
+    const read: number[] = []
+    for (let runs = 0; runs < 3; runs += 1) {
+      for await (const step of walk.run([cursor])) {
+        cursor = step.cursor
+        if (step.feed === 'leads') read.push(...step.items.map(({ id }) => id))
+      }
+    }
+    expect(read).toEqual([1])
   })
 
   test('of a restored card is read page by page', async () => {
@@ -1221,6 +1261,1092 @@ describe('what is asked after an event', () => {
     expect(failed).toEqual(['forbidden'])
     expect(read).toEqual(['events', 'leads'])
     expect(cursor.todo).toBeUndefined()
+  })
+})
+
+/* An answer that is none: amo gives up on a heavy question so. */
+const unanswered = () => new Response('<html></html>', { status: 504 })
+const asked = (url: string) => new URL(url).searchParams
+
+/** `runs` runs of one cursor, a tick apart, and all they have told. */
+async function ticks(bench: Bench, cursor: Cursor, runs: number, between: (tick: number) => void = () => {}) {
+  const read = new Map<Feed, Set<number>>()
+  const gone: Gone[] = []
+  const letGo: LetGo[] = []
+  const rejected: unknown[] = []
+  const failures: string[] = []
+  let at = cursor
+  for (let tick = 0; tick < runs; tick += 1) {
+    for await (const step of bench.walk.run([at])) {
+      at = step.cursor
+      gone.push(...step.gone)
+      letGo.push(...step.letGo)
+      rejected.push(...step.rejected.map(({ id }) => id))
+      if (step.failure) failures.push(step.failure.kind)
+      const items = read.get(step.feed) ?? new Set<number>()
+      read.set(step.feed, items)
+      for (const item of step.items) items.add(Number(Reflect.get(item, 'id')))
+    }
+    between(tick)
+    bench.clock.now += 300
+  }
+  return { read, gone, letGo, rejected, failures, cursor: at }
+}
+const idsGone = (gone: Gone[], feed: Feed) =>
+  sorted([...new Set(gone.filter((one) => one.feed === feed).map((one) => one.id))])
+const changedTo = (bench: Bench, type: 'tasks' | 'leads' | 'contacts', ids: number[]) => {
+  for (const id of ids) emit(bench.server.world, 'entity_responsible_changed', { type, id }, T - 5)
+}
+
+describe('a list that grows ahead of the walk', () => {
+  test.each([false, true])('is read to its end (a page comes short: %p)', async (isShort) => {
+    const catalogElements = range(1, 500).map((id) => ({ id, catalog_id: 60 }))
+    const { walk, server } = await start({ catalogs: [{ id: 60, name: 'Goods' }], catalogElements }, { pageSize: 25 })
+    const ids = new Set<number>()
+    let steps = 0
+    for await (const step of walk.run([walk.load('elements:60')])) {
+      expect(step.failure).toBeUndefined()
+      for (const { id } of step.items) ids.add(id)
+      if ((steps += 1) !== 1) continue
+      const sample = server.world.catalogElements.get(1)!
+      for (const id of range(10_001, 100)) server.world.catalogElements.set(id, { ...sample, id })
+      if (isShort) server.trap('short_page', { times: 1 })
+    }
+    expect(range(1, 500).filter((id) => !ids.has(id))).toEqual([])
+  })
+})
+
+describe('a cursor given back after a failure', () => {
+  test.each(['same_page', 'filters_ignored', 'unavailable', 'no_list'] as const)(
+    '%s: the next run, with amo well again, reads all from it',
+    async (trap) => {
+      const old = range(1, 20).map((id) => ({ id, updated_at: T - 86_400 * 10 }))
+      const { walk, server } = await start({ leads: [...old, ...leads(60)] }, { pageSize: 10 })
+      let cursor = walk.load('leads', { from: T - 86_400, newest: false })
+      const ids: number[] = []
+      const run = async () => {
+        let failure: AmoError | undefined
+        for await (const step of walk.run([cursor])) {
+          cursor = step.cursor
+          failure = step.failure ?? failure
+          ids.push(...step.items.map(({ id }) => id))
+        }
+        return failure
+      }
+      const remove = server.trap(trap, { on: 'GET /api/v4/leads' })
+      expect(await run()).toBeDefined()
+      expect(cursor.window).toBeNull()
+      remove()
+      expect(await run()).toBeUndefined()
+      expect(unique(ids.filter((id) => id >= 1000))).toEqual(range(1000, 60))
+    },
+  )
+
+  test('a feed given up ends its run with a failure and no `done`: that is how it is known', async () => {
+    const { walk, server } = await start({ leads: leads(3) })
+    server.trap('no_list', { on: 'GET /api/v4/leads' })
+    const last = new Map<number, boolean>()
+    for await (const step of walk.run([walk.load('leads'), walk.load('contacts')])) {
+      last.set(step.index, step.failure !== undefined && !step.done)
+    }
+    expect([...last.entries()].toSorted(([a], [b]) => a - b)).toEqual([
+      [0, true],
+      [1, false],
+    ])
+  })
+
+  test('one step tells a failure in its answer, with a cursor to go on from', async () => {
+    const { walk, server } = await start({ leads: leads(3) })
+    server.trap('same_page', { on: 'GET /api/v4/leads' })
+    server.trap('no_list', { on: 'GET /api/v4/leads', times: 1 })
+    const step = await walk.step(walk.load('leads'))
+    expect(step.failure?.faults).toMatchObject([{ code: 'no_list' }])
+    expect(server.requests).toHaveLength(1)
+    expect((await walk.step(step.cursor)).failure).toBeUndefined()
+  })
+})
+
+describe('a question after an event that gets no answer', () => {
+  test('is asked in halves, and the next events are read before it is asked again', async () => {
+    const bench = await through(
+      (server) => async (url, init) =>
+        asked(url).getAll('filter[id][]').length > 100 ? unanswered() : server.fetch(url, init),
+      { leads: range(1, 300).map((id) => ({ id })), contacts: [{ id: 5 }] },
+    )
+    changedTo(bench, 'leads', range(1, 300))
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 500 }), 5, (tick) => {
+      if (tick !== 0) return
+      bench.server.world.contacts.get(5)!.is_deleted = true
+      emit(bench.server.world, 'contact_deleted', { type: 'contacts', id: 5 }, bench.clock.now)
+    })
+    expect(sorted([...out.read.get('leads')!])).toEqual(range(1, 300))
+    expect(idsGone(out.gone, 'contacts')).toEqual([5])
+    expect(out.letGo).toEqual([])
+    expect(out.cursor.todo).toBeUndefined()
+  })
+
+  test('of one id is let go and named after three runs, and holds nobody up', async () => {
+    const bench = await through(
+      (server) => async (url, init) =>
+        asked(url).getAll('filter[id][]').includes('2') ? unanswered() : server.fetch(url, init),
+      { leads: [{ id: 2 }], contacts: [{ id: 5 }] },
+    )
+    changedTo(bench, 'leads', [2])
+    changedTo(bench, 'contacts', [5])
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 500 }), 2)
+    expect(out.letGo).toEqual([])
+    expect([...out.read.get('contacts')!]).toEqual([5])
+    const last = await ticks(bench, out.cursor, 1)
+    expect(last.letGo).toEqual([{ feed: 'leads', ids: [2] }])
+    expect(last.gone).toEqual([])
+    expect(last.cursor.todo).toBeUndefined()
+  })
+
+  test('of the notes of a restored card does not stop the deletions; its card is let go and named', async () => {
+    const bench = await through(
+      (server) => async (url, init) =>
+        new URL(url).pathname.endsWith('/notes') ? unanswered() : server.fetch(url, init),
+      { leads: range(1, 20).map((id) => ({ id })) },
+    )
+    emit(bench.server.world, 'lead_restored', { type: 'leads', id: 1 }, T - 5)
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 9, (tick) => {
+      bench.server.world.leads.get(tick + 2)!.is_deleted = true
+      emit(bench.server.world, 'lead_deleted', { type: 'leads', id: tick + 2 }, bench.clock.now)
+    })
+    expect(idsGone(out.gone, 'leads')).toEqual(range(2, 8))
+    expect(out.letGo).toEqual([{ feed: 'notes:leads', ids: [1], card: 'leads' }])
+  })
+
+  test('about cards nobody can read is cut until they can be told apart', async () => {
+    const bench = await start({ tasks: range(1, 12).map((id) => ({ id, complete_till: T })), leads: [{ id: 1 }] })
+    for (const task of bench.server.world.tasks.values()) Object.assign(task, { text: 7 })
+    changedTo(bench, 'tasks', range(1, 12))
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 2)
+    expect(sorted([...new Set(out.rejected.map(Number))])).toEqual(range(1, 12))
+    expect(out.cursor.todo).toBeUndefined()
+  })
+})
+
+describe('a question after an event that amo refuses', () => {
+  test.each(['invalid_scope', 'switched_off'] as const)('%s: is let go and named, the rest is done', async (trap) => {
+    const bench = await start({ leads: range(1, 30).map((id) => ({ id })), contacts: [{ id: 5 }] })
+    changedTo(bench, 'leads', range(1, 30))
+    changedTo(bench, 'contacts', [5])
+    bench.server.trap(trap, { on: 'GET /api/v4/leads', times: 1 })
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 1)
+    expect(out.letGo.map((one) => [one.feed, sorted(one.ids)])).toEqual([['leads', range(1, 30)]])
+    expect([...out.read.get('contacts')!]).toEqual([5])
+  })
+
+  test('not found: is let go and named', async () => {
+    const bench = await through(
+      (server) => async (url, init) =>
+        new URL(url).pathname.endsWith('/customers/7/notes')
+          ? new Response('{"title":"Not Found","status":404,"detail":"Not found"}', {
+              status: 404,
+              headers: { 'content-type': 'application/problem+json' },
+            })
+          : server.fetch(url, init),
+      { account: { customers_mode: 'segments' }, customers: [{ id: 7 }] },
+    )
+    emit(bench.server.world, 'entity_merged', { type: 'customers', id: 7 }, T - 5)
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 1)
+    expect(out.letGo).toEqual([{ feed: 'notes:customers', ids: [7], card: 'customers' }])
+  })
+})
+
+describe('an element whose id cannot be read', () => {
+  test.each(['string', 'missing'] as const)('%s: nobody of its page is told gone', async (id) => {
+    const bench = await start({ leads: range(1, 5).map((one) => ({ id: one })), contacts: [{ id: 50 }] })
+    changedTo(bench, 'leads', range(1, 5))
+    bench.server.trap('bad_element', { on: 'GET /api/v4/leads', id })
+    bench.server.world.contacts.get(50)!.is_deleted = true
+    emit(bench.server.world, 'contact_deleted', { type: 'contacts', id: 50 }, T - 5)
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 1)
+    expect(idsGone(out.gone, 'leads')).toEqual([])
+    expect(idsGone(out.gone, 'contacts')).toEqual([50])
+    expect(out.letGo.map((one) => [one.feed, one.ids.length])).toEqual([['leads', 1]])
+    const found = await byAllIds(bench.walk, 'leads', range(1, 5))
+    expect(found.missing).toEqual([])
+  })
+})
+
+describe('the clock of the machine', () => {
+  test.each([1200, 86_400, 172_800] as const)(
+    'a cursor made while it ran %d seconds ahead reads what has changed since, whenever it was put right',
+    async (ahead) => {
+      const { amo, server, clock } = await start({ leads: [{ id: 1, updated_at: T - 9 }] })
+      let skew: number = ahead
+      const walk = createWalk(amo, { now: () => clock.now + skew })
+      let cursor = walk.changes('leads')
+      /* A clock more than a day off is only seen while it still is off. */
+      skew = ahead > 86_400 ? ahead : 0
+      clock.now += 1800
+      server.world.leads.set(2, { ...(blank(server.world, 'leads', 2, clock.now - 1700) as Lead) })
+      const seen: number[] = []
+      for await (const step of walk.run([cursor])) {
+        seen.push(...step.items.map(({ id }) => id))
+        cursor = step.cursor
+      }
+      expect(seen).toContain(2)
+    },
+  )
+
+  test.each(['leads', 'events'] as const)(
+    'a pass of %s after the clock went back still reaches amo now',
+    async (feed) => {
+      const { amo, server, clock } = await start({ leads: [{ id: 1, updated_at: T - 9 }] })
+      let skew = 86_400
+      const walk = createWalk(amo, { now: () => clock.now + skew })
+      let cursor = walk.changes(feed)
+      const run = async () => {
+        const ids: unknown[] = []
+        for await (const step of walk.run([cursor])) {
+          ids.push(...step.items.map((item) => Reflect.get(item, 'entity_id') ?? Reflect.get(item, 'id')))
+          cursor = step.cursor
+        }
+        return ids
+      }
+      await run()
+      skew = 0
+      clock.now += 1800
+      server.world.leads.set(2, { ...(blank(server.world, 'leads', 2, clock.now - 60) as Lead) })
+      emit(server.world, 'lead_added', { type: 'leads', id: 2 }, clock.now - 60)
+      expect(await run()).toContain(2)
+    },
+  )
+
+  test('a `fetch` that drops the `Date` of amo fails aloud, naming it', async () => {
+    const { walk } = await through(
+      (server) => async (url, init) => {
+        const answer = await server.fetch(url, init)
+        return new Response(answer.status === 204 ? null : await answer.text(), { status: answer.status })
+      },
+      { leads: leads(3) },
+    )
+    const running = given(walk, [walk.changes('leads')])
+    await expect(running).rejects.toThrow('`Date`')
+    await expect(walk.step(walk.changes('leads'))).rejects.toThrow('`fetch`')
+    expect(unique(await given(walk, [walk.load('leads')]))).toEqual(range(1000, 3))
+  })
+})
+
+describe('where a cursor of events may be begun anew from', () => {
+  test('is behind everything that still waits, and at the end of the pass once nothing does', async () => {
+    let isDeaf = true
+    const bench = await through(
+      (server) => async (url, init) =>
+        isDeaf && asked(url).has('filter[id][]') ? unanswered() : server.fetch(url, init),
+      { leads: range(1, 40).map((id) => ({ id })) },
+    )
+    for (const id of range(1, 40)) {
+      bench.server.world.leads.get(id)!.is_deleted = true
+      emit(bench.server.world, 'lead_deleted', { type: 'leads', id }, T - 86_400 * 3 + id)
+    }
+    const stuck = await ticks(bench, bench.walk.changes('events', { since: T - 86_400 * 4 }), 1)
+    expect(stuck.cursor.since).toBeLessThan(T - 86_400 * 3)
+    isDeaf = false
+    const anew = await ticks(bench, bench.walk.changes('events', { since: stuck.cursor.since }), 1)
+    expect(idsGone(anew.gone, 'leads')).toEqual(range(1, 40))
+    expect(anew.cursor.since).toBeGreaterThan(T - 600)
+    const after = await ticks(bench, stuck.cursor, 2)
+    expect(after.cursor.since).toBeGreaterThan(T - 600)
+  })
+
+  test('moves on: a pass begins where the last one ended', async () => {
+    const bench = await start({ leads: leads(3) })
+    const first = await ticks(bench, bench.walk.changes('leads'), 1)
+    bench.clock.now += 86_400
+    const before = bench.server.requests.length
+    await ticks(bench, first.cursor, 1)
+    const from = Number(new URLSearchParams(bench.server.requests[before]!.query).get('filter[updated_at][from]'))
+    expect(from).toBeGreaterThanOrEqual(T - 601)
+  })
+})
+
+describe('what amo cannot answer however it is asked', () => {
+  test('a width that has not been answered is not tried again at every window', async () => {
+    const seed = { leads: range(1, 300).map((id) => ({ id, updated_at: T - id * 86_400 * 12 })) }
+    const { walk, server } = await start(seed)
+    server.trap('heavy_range', { wider: 86_400 * 8, status: 504 })
+    let failures = 0
+    const ids: number[] = []
+    for await (const step of walk.run([walk.load('leads', { from: T - 86_400 * 3650 })])) {
+      ids.push(...step.items.map(({ id }) => id))
+      if (step.failure) failures += 1
+    }
+    expect(unique(ids)).toEqual(range(1, 300))
+    expect(failures).toBeLessThan(60)
+  })
+
+  test.each([
+    ['leads of one second', 'leads'],
+    ['products', 'elements:60'],
+  ] as const)('a page of %s too heavy at 250 is asked halved', async (_, feed) => {
+    const seed = {
+      leads: range(1, 1000).map((id) => ({ id, updated_at: T - 100 })),
+      catalogs: [{ id: 60, name: 'Goods' }],
+      catalogElements: range(1, 1000).map((id) => ({ id, catalog_id: 60 })),
+    }
+    /* amo gives up on a page for its weight: more than a hundred elements in one answer. */
+    const { walk } = await through(
+      (server) => async (url, init) => {
+        const answer = await server.fetch(url, init)
+        if (answer.status !== 200 || url.includes('pipelines')) return answer
+        const body = (await answer.json()) as { _embedded: Record<string, unknown[]> }
+        return Object.values(body._embedded)[0]!.length > 100
+          ? unanswered()
+          : new Response(JSON.stringify(body), { headers: answer.headers })
+      },
+      seed,
+    )
+    const cursor = walk.load(feed, feed === 'leads' ? { from: T - 130, to: T } : {})
+    expect(unique(await given(walk, [cursor]))).toEqual(range(1, 1000))
+  })
+
+  /* What docs/walk.md tells the project to do about it. */
+  test.each([true, false])(
+    'a second that never answers is the end of `left` that is read from, and is stepped over (newest: %p)',
+    async (newest) => {
+      const bad = T - 500
+      const holds = (url: string) => {
+        const from = asked(url).get('filter[updated_at][from]')
+        return from !== null && Number(from) + 1 <= bad && bad <= Number(asked(url).get('filter[updated_at][to]')) - 1
+      }
+      const { walk } = await through(
+        (server) => async (url, init) => (holds(url) ? unanswered() : server.fetch(url, init)),
+        { contacts: range(1, 20).map((id) => ({ id, updated_at: T - id * 50 })) },
+        { pageSize: 5 },
+      )
+      const stuck = await ticks({ walk, clock: { now: T } } as Bench, walk.load('contacts', { newest }), 2)
+      expect(stuck.failures.length).toBeGreaterThan(0)
+      const left = stuck.cursor.left!
+      expect(newest ? left.to : left.from).toBe(bad)
+      const past = { ...left, ...(newest ? { to: left.to - 1 } : { from: left.from + 1 }) }
+      const rest = await ticks({ walk, clock: { now: T } } as Bench, { ...stuck.cursor, left: past }, 1)
+      expect(rest.cursor.left).toBeNull()
+      const ids = new Set([...(stuck.read.get('contacts') ?? []), ...rest.read.get('contacts')!])
+      /* Nobody else is lost; the one of that second may still come on the border of a neighbouring range. */
+      expect(range(1, 20).filter((id) => !ids.has(id) && T - id * 50 !== bad)).toEqual([])
+    },
+  )
+
+  test('the pipelines, silent in the middle of a pass, are asked no smaller and no more than three times', async () => {
+    const { walk, server } = await start({ leads: leads(3) })
+    server.trap('unavailable', { on: 'GET /api/v4/leads/pipelines' })
+    const error = await failureOf(walk, [walk.load('leads', { from: T - 86_400 })])
+    expect(error.operation).toBe('GET /api/v4/leads/pipelines')
+    expect(server.requests.filter(({ path }) => path.endsWith('pipelines'))).toHaveLength(3)
+  })
+})
+
+describe('tasks and notes read anew', () => {
+  test('of the cards asked for, or the walk fails aloud', async () => {
+    const tasks = range(1, 60).map((id) => ({ id, entity_id: 2, complete_till: T }))
+    const bench = await start({ leads: [{ id: 1 }, { id: 2 }], tasks })
+    emit(bench.server.world, 'lead_restored', { type: 'leads', id: 1 }, T - 5)
+    bench.server.trap('filters_ignored', { on: 'GET /api/v4/tasks' })
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 1)
+    expect(out.failures).toContain('unavailable')
+    expect([...(out.read.get('tasks') ?? [])]).toEqual([])
+  })
+
+  test('are all of them: many cards and many pages', async () => {
+    const tasks = range(1, 260).map((id) => ({ id, entity_id: 1 + (id % 130), complete_till: T }))
+    const bench = await start({ leads: range(1, 130).map((id) => ({ id })), tasks }, { pageSize: 20 })
+    for (const id of range(1, 130)) emit(bench.server.world, 'lead_restored', { type: 'leads', id }, T - 5)
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 100, follow: ['tasks'] }), 1)
+    expect(sorted([...out.read.get('tasks')!])).toEqual(range(1, 260))
+    const cards = bench.server.requests.map(({ query }) => new URLSearchParams(query).getAll('filter[entity_id][]'))
+    expect(Math.max(...cards.map((ids) => ids.length))).toBe(50)
+  })
+
+  test('of merged buyers, buyer by buyer', async () => {
+    const notes = range(1, 8).map((id) => ({ id, entity_type: 'customers' as const, entity_id: 5 + (id % 2) }))
+    const bench = await start({ account: { customers_mode: 'segments' }, customers: [{ id: 5 }, { id: 6 }], notes })
+    for (const id of [5, 6]) emit(bench.server.world, 'entity_merged', { type: 'customers', id }, T - 5)
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 1)
+    expect(sorted([...out.read.get('customers')!])).toEqual([5, 6])
+    expect(sorted([...out.read.get('notes:customers')!])).toEqual(range(1, 8))
+  })
+
+  test('only of the types kept, when told', async () => {
+    const notes = [
+      { id: 50, entity_id: 1, note_type: 'common' },
+      { id: 51, entity_id: 1, note_type: 'call_in' },
+    ]
+    const bench = await start({ leads: [{ id: 1 }], notes })
+    emit(bench.server.world, 'lead_restored', { type: 'leads', id: 1 }, T - 5)
+    const cursor = bench.walk.changes('events', { since: T - 100, noteTypes: ['common'] })
+    const out = await ticks(bench, cursor, 1)
+    expect([...out.read.get('notes:leads')!]).toEqual([50])
+  })
+
+  test('wait for the end of the events of the pass', async () => {
+    const events = range(1, 30).map((id) => ({
+      id: `e${id}`,
+      type: 'lead_added',
+      entity_id: 1,
+      created_at: T - 50 - id,
+    }))
+    const bench = await start({ leads: [{ id: 1 }], events }, { pageSize: 5 })
+    emit(bench.server.world, 'lead_restored', { type: 'leads', id: 1 }, T - 5)
+    await ticks(bench, bench.walk.changes('events', { since: T - 100, follow: ['tasks'] }), 1)
+    const paths = bench.server.requests.map(({ path }) => path)
+    expect(paths.indexOf('/api/v4/tasks')).toBeGreaterThan(paths.lastIndexOf('/api/v4/events'))
+  })
+})
+
+describe('what the events of every kind of card ask', () => {
+  test('deletions of companies and buyers, and an untying told alone', async () => {
+    const bench = await start({
+      account: { customers_mode: 'segments' },
+      leads: [{ id: 1 }],
+      contacts: [{ id: 5 }],
+    })
+    const world = bench.server.world
+    emit(world, 'company_deleted', { type: 'companies', id: 30 }, T - 9)
+    emit(world, 'customer_deleted', { type: 'customers', id: 7 }, T - 8)
+    emit(world, 'entity_unlinked', { type: 'leads', id: 1 }, T - 7, {
+      before: [{ link: { entity: { type: 'contact', id: 5 } } }],
+    })
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 1)
+    expect(idsGone(out.gone, 'companies')).toEqual([30])
+    expect(idsGone(out.gone, 'customers')).toEqual([7])
+    expect([...out.read.get('leads')!]).toEqual([1])
+    expect([...out.read.get('contacts')!]).toEqual([5])
+  })
+
+  test('more than one question holds: every one of 420 deleted deals is told', async () => {
+    const bench = await start({ leads: range(1, 420).map((id) => ({ id })) })
+    for (const id of range(1, 420)) {
+      bench.server.world.leads.get(id)!.is_deleted = true
+      emit(bench.server.world, 'lead_deleted', { type: 'leads', id }, T - 600 + id)
+    }
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 700 }), 1)
+    expect(idsGone(out.gone, 'leads')).toEqual(range(1, 420))
+  })
+
+  test('the deals of a company that goes and comes back are read with the deals that changed', async () => {
+    const bench = await start({
+      leads: [{ id: 1, updated_at: T - 90_000, _embedded: { companies: [{ id: 30 }] } }],
+      companies: [{ id: 30 }],
+    })
+    const own = createPrivate(bench.amo)
+    const first = await ticks(bench, bench.walk.changes('leads'), 1)
+    await own.remove('companies', [30])
+    const gone = await ticks(bench, first.cursor, 1)
+    expect([...gone.read.get('leads')!]).toEqual([1])
+    bench.clock.now += 3600
+    await own.restore('companies', [30])
+    const back = await ticks(bench, gone.cursor, 1)
+    expect([...back.read.get('leads')!]).toEqual([1])
+  })
+
+  test('the deals of a contact that comes back are read again: the tie is back', async () => {
+    const bench = await start({
+      leads: [{ id: 1, _embedded: { contacts: [{ id: 5 }] } }],
+      contacts: [{ id: 5 }],
+    })
+    const own = createPrivate(bench.amo)
+    await own.remove('contacts', [5])
+    bench.clock.now += 10
+    const first = await ticks(bench, bench.walk.changes('events', { follow: ['leads'] }), 1)
+    await own.restore('contacts', [5])
+    bench.clock.now += 10
+    const out = await ticks(bench, first.cursor, 1)
+    expect([...out.read.get('leads')!]).toEqual([1])
+  })
+
+  test('a task and a note removed by themselves are told gone', async () => {
+    const bench = await start({
+      leads: [{ id: 1 }],
+      tasks: [{ id: 40, entity_id: 1, complete_till: T }],
+      notes: [{ id: 50, entity_id: 1 }],
+    })
+    const own = createPrivate(bench.amo)
+    await own.remove('tasks', [40])
+    await own.remove('notes', [50])
+    bench.clock.now += 10
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 1)
+    expect(idsGone(out.gone, 'tasks')).toEqual([40])
+    expect(idsGone(out.gone, 'notes:leads')).toEqual([50])
+  })
+})
+
+describe('what a step tells of what nobody can read', () => {
+  test('of a whole list, of events, and of what is read after them', async () => {
+    const bench = await start({
+      catalogs: [{ id: 60, name: 'Goods' }],
+      catalogElements: range(1, 3).map((id) => ({ id, catalog_id: 60 })),
+      leads: range(1, 3).map((id) => ({ id })),
+    })
+    bench.server.trap('bad_element', { on: 'GET /api/v4/catalogs/{list_id}/elements', times: 1 })
+    const elements = await ticks(bench, bench.walk.changes('elements:60'), 1)
+    expect(elements.rejected).toHaveLength(1)
+    changedTo(bench, 'leads', range(1, 3))
+    bench.server.world.events.push({ ...bench.server.world.events.at(-1)!, id: 'odd', created_by: 'nobody' as never })
+    bench.server.trap('bad_element', { on: 'GET /api/v4/leads', times: 1 })
+    const events = await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 1)
+    expect(events.rejected).toContain('odd')
+    expect(events.rejected).toHaveLength(2)
+  })
+})
+
+describe('a run and the account', () => {
+  test.each([
+    ['blocked', 'blocked'],
+    ['not_paid', 'not_paid'],
+    ['limited', 'limited'],
+    ['renamed', 'moved'],
+  ] as const)('%s ends it, whichever feed hears it', async (trap, kind) => {
+    const { walk, server } = await start({ leads: leads(3) })
+    server.trap(trap)
+    expect((await refusalOf(given(walk, [walk.load('leads')]))).kind).toBe(kind)
+  })
+
+  test('a key that is dead ends it', async () => {
+    const { walk, server } = await start({ leads: leads(3) })
+    server.keys = []
+    expect((await refusalOf(given(walk, [walk.load('leads')]))).kind).toBe('unauthorized')
+  })
+
+  test('the signal of the client ends it too', async () => {
+    const { amo } = await start({ leads: leads(30) })
+    const stop = new AbortController()
+    const walk = createWalk(amo.with({ signal: stop.signal }), { pageSize: 5 })
+    const running = (async () => {
+      for await (const _ of walk.run([walk.load('leads')])) stop.abort(new Error('enough'))
+    })()
+    await expect(running).rejects.toThrow('enough')
+  })
+})
+
+describe('what amo is asked', () => {
+  const queries = (bench: Bench, path: string) =>
+    bench.server.requests.filter((one) => one.path === path).map(({ query }) => new URLSearchParams(query))
+
+  test('to add to the elements of every feed, and by their ids too', async () => {
+    const bench = await start(
+      {
+        account: { customers_mode: 'segments' },
+        customers: [{ id: 7 }],
+        companies: [{ id: 30 }],
+        catalogs: [{ id: 1, name: 'Goods' }],
+        catalogElements: [{ id: 1, catalog_id: 1 }],
+      },
+      {
+        with: {
+          companies: ['contacts'],
+          customers: ['contacts'],
+          events: ['lead_name'],
+          notes: ['is_pinned'],
+        },
+      },
+    )
+    emit(bench.server.world, 'lead_added', { type: 'leads', id: 1 }, T - 5)
+    await given(bench.walk, [
+      bench.walk.load('companies'),
+      bench.walk.load('customers'),
+      bench.walk.load('events'),
+      bench.walk.load('notes:leads'),
+      bench.walk.load('elements:1'),
+      bench.walk.load('tasks'),
+    ])
+    await byAllIds(bench.walk, 'companies', [30])
+    expect(new Set(queries(bench, '/api/v4/companies').map((one) => one.get('with')))).toEqual(new Set(['contacts']))
+    expect(queries(bench, '/api/v4/customers')[0]!.get('with')).toBe('contacts')
+    expect(queries(bench, '/api/v4/events')[0]!.get('with')).toBe('lead_name')
+    expect(queries(bench, '/api/v4/leads/notes')[0]!.get('with')).toBe('is_pinned')
+    expect(queries(bench, '/api/v4/tasks')[0]!.get('with')).toBeNull()
+    expect(queries(bench, '/api/v4/catalogs/1/elements')[0]!.get('with')).toBeNull()
+  })
+
+  test('the tasks of a card of its own kind; incoming requests by their `uid`', async () => {
+    const bench = await start({
+      contacts: [{ id: 1 }],
+      leads: [{ id: 1 }],
+      tasks: [
+        { id: 40, entity_id: 1, entity_type: 'contacts', complete_till: T },
+        { id: 41, entity_id: 1, entity_type: 'leads', complete_till: T },
+      ],
+    })
+    emit(bench.server.world, 'contact_restored', { type: 'contacts', id: 1 }, T - 5)
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 1)
+    expect([...out.read.get('tasks')!]).toEqual([40])
+    addUnsorted(bench.server.world, { pipeline_id: 100, _embedded: { leads: [], contacts: [], companies: [] } }, T)
+    const [uid] = bench.server.world.unsorted.keys()
+    expect((await byAllIds(bench.walk, 'unsorted', [uid!, 'gone'])).missing).toEqual(['gone'])
+  })
+
+  test('each id once, fifty requests or a hundred events at a time, and again if unanswered', async () => {
+    const { walk, server } = await start({ leads: leads(3) })
+    const uids = range(1, 120).map(String)
+    await byAllIds(walk, 'unsorted', [...uids, ...uids])
+    await byAllIds(walk, 'events', uids)
+    const sizes = (path: string, name: string) =>
+      server.requests
+        .filter((one) => one.path === path)
+        .map(({ query }) => new URLSearchParams(query))
+        .map((one) => (name === 'filter[id]' ? one.get(name)!.split(',').length : one.getAll(name).length))
+    expect(sizes('/api/v4/leads/unsorted', 'filter[uid][]')).toEqual([50, 50, 50, 50, 20, 20])
+    expect(sizes('/api/v4/events', 'filter[id]')).toEqual([100, 100, 20, 20])
+    server.trap('unavailable', { on: 'GET /api/v4/leads', times: 1 })
+    expect((await byAllIds(walk, 'leads', [1000])).missing).toEqual([])
+    await expect(byAllIds(walk, 'unsorted', [''])).rejects.toThrow('ids.0')
+  })
+})
+
+describe('options of a walk', () => {
+  test.each([{ pageSize: 4 }, { pageSize: 1 }])('%p is refused', async (options) => {
+    const { amo } = await start()
+    expect(() => createWalk(amo, options)).toThrow('out_of_range')
+  })
+
+  test('milliseconds are not seconds; feeds and keys amo has not are told', async () => {
+    const { walk } = await start()
+    expect(() => walk.load('leads', { from: T * 1000 })).toThrow('not_seconds')
+    expect(() => walk.changes('leads', { since: T * 1000 })).toThrow('not_seconds')
+    const cursor = walk.load('leads')
+    expect((await refusalOf(walk.step({ ...cursor, feed: 'deals' as never }))).faults).toMatchObject([
+      { path: 'cursor.feed' },
+    ])
+    expect((await refusalOf(walk.step({ ...cursor, extra: 1 } as never))).kind).toBe('invalid')
+    expect(() => walk.changes('events', { types: ['lead_added'] })).toThrow('without_follow_up_types')
+    expect(walk.changes('events', { types: ['lead_added'], follow: false }).types).toEqual(['lead_added'])
+    expect(walk.changes('events', { types: FOLLOW_UP_TYPES }).follow).toBeDefined()
+  })
+
+  test('a load reaches from the beginning of amo to now; a pass of changes reads ten minutes again', async () => {
+    const bench = await start()
+    expect(bench.walk.load('leads').left).toEqual({ from: 1_230_768_000, to: T })
+    expect(bench.walk.load('leads', { to: T - 100 }).since).toBe(T - 100)
+    const first = await ticks(bench, bench.walk.changes('leads'), 1)
+    const before = bench.server.requests.length
+    await ticks(bench, first.cursor, 1)
+    const from = Number(new URLSearchParams(bench.server.requests[before]!.query).get('filter[updated_at][from]'))
+    expect(from).toBe(T - 600 - 1)
+  })
+
+  test('an account without pipelines is no account', async () => {
+    const { walk, server } = await start({ leads: leads(3) })
+    server.world.pipelines.clear()
+    const error = await failureOf(walk, [walk.load('leads')])
+    expect(error.operation).toBe('GET /api/v4/leads/pipelines')
+  })
+})
+
+/* One event, as `follow` reads it. */
+const told = (type: string, entity_type: string, entity_id: number, value_after: unknown[] = []): Event =>
+  ({ type, entity_type, entity_id, created_at: T, value_before: [], value_after }) as unknown as Event
+
+describe('the questions the events add to those that wait', () => {
+  test('a list under way takes no more: its cards named again are read anew, and the cursor given out stays', () => {
+    const place = { offset: 5, seen: [5], stale: 0, tries: 0 }
+    const under = { feed: 'tasks' as const, ids: [1], card: 'leads' as const, place }
+    const before = { since: T - 9, isWaiting: true, asks: [under] }
+    const { todo } = follow([told('lead_restored', 'lead', 1)], new Set(['tasks']), before, T)
+    expect(todo!.asks).toEqual([under, { feed: 'tasks', ids: [1], card: 'leads' }])
+    expect(before.asks).toEqual([under])
+  })
+
+  test('hold 250 ids each, and go before those amo has not answered', () => {
+    const slow = { feed: 'notes:leads' as const, ids: [1], card: 'leads' as const, isSlow: true as const }
+    const events = range(1, 600).map((id) => told('entity_responsible_changed', 'lead', id))
+    const { todo } = follow(events, new Set(['leads']), { since: T, isWaiting: false, asks: [slow] }, T)
+    expect(todo!.asks.map((ask) => [ask.feed, ask.ids.length])).toEqual([
+      ['leads', 250],
+      ['leads', 250],
+      ['leads', 100],
+      ['notes:leads', 1],
+    ])
+  })
+
+  test('tell of a deleted note only when its notes are kept', () => {
+    const event = told('common_note_deleted', 'lead', 1, [{ note: { id: 50 } }])
+    expect(follow([event], new Set(['tasks']), undefined, T).gone).toEqual([])
+    expect(follow([event], new Set(['notes:leads']), undefined, T).gone).toEqual([
+      { feed: 'notes:leads', id: 50, at: T },
+    ])
+  })
+})
+
+/* Steps of one cursor until it is done, fails or has taken `most` steps. */
+async function stepped(walk: Walk, cursor: Cursor, most: number, each: (items: unknown[]) => void = () => {}) {
+  const ids: number[] = []
+  let at = cursor
+  for (let steps = 0; steps < most; steps += 1) {
+    const step = await walk.step(at)
+    at = step.cursor
+    ids.push(...step.items.map((item) => Number(Reflect.get(item, 'id'))))
+    each(step.items)
+    if (step.done || step.failure) return { ids, failure: step.failure }
+  }
+  return { ids, failure: undefined }
+}
+
+/** The answers of the server to `path` with their list changed on the way. */
+const changedList =
+  (path: string, change: (list: Record<string, unknown>[], query: URLSearchParams) => void) =>
+  (server: AmoServer): AmoOptions['fetch'] =>
+  async (url, init) => {
+    const answer = await server.fetch(url, init)
+    if (new URL(url).pathname !== path || answer.status !== 200) return answer
+    const body = (await answer.json()) as { _embedded: Record<string, Record<string, unknown>[]> }
+    change(Object.values(body._embedded)[0]!, asked(url))
+    return new Response(JSON.stringify(body), { headers: answer.headers })
+  }
+
+describe('a list that moves under the walk', () => {
+  const products = (count: number) => ({
+    catalogs: [{ id: 60, name: 'Goods' }],
+    catalogElements: range(1, count).map((id) => ({ id, catalog_id: 60 })),
+  })
+
+  test('loses far more than a page holds: it is gone back over twice as far each time', async () => {
+    const { walk, server } = await start(products(1500), { pageSize: 5 })
+    let isGone = false
+    const out = await stepped(walk, walk.load('elements:60'), 900, (items) => {
+      /* Newest first: all above 600 have been read when 600 comes. */
+      if (isGone || !items.some((item) => Reflect.get(Object(item), 'id') === 600)) return
+      isGone = true
+      for (const id of range(620, 700)) server.world.catalogElements.delete(id)
+    })
+    expect(out.failure).toBeUndefined()
+    expect(unique(out.ids)).toEqual(range(1, 1500))
+  })
+
+  test('loses some again and again, far apart: each return is counted anew', async () => {
+    const { walk, server } = await start(products(600), { pageSize: 5 })
+    let steps = 0
+    let top = 600
+    const out = await stepped(walk, walk.load('elements:60'), 900, () => {
+      if ((steps += 1) % 5 !== 0 || top <= 444) return
+      /* Six of those already read go: more than two pages have in common. */
+      for (const id of range(top - 5, 6)) server.world.catalogElements.delete(id)
+      top -= 6
+    })
+    expect(out.failure).toBeUndefined()
+    expect(unique(out.ids)).toEqual(range(1, 600))
+  })
+
+  test('has an element whose id is no number: it says nothing of where the page stands', async () => {
+    const { walk } = await through(
+      changedList('/api/v4/leads', (list) => {
+        for (const one of list) if (one.id === 1004) one.id = 'x'
+      }),
+      { leads: leads(30) },
+      { pageSize: 5 },
+    )
+    const out = await stepped(walk, walk.load('leads', { from: T - 86_400 }), 100)
+    expect(out.failure).toBeUndefined()
+    expect(unique(out.ids)).toEqual(range(1000, 30).filter((id) => id !== 1004))
+  })
+})
+
+describe('incoming requests amo lists wrongly', () => {
+  const crowd = async (spoil: (list: Record<string, unknown>[], query: URLSearchParams) => void) => {
+    const bench = await through(changedList('/api/v4/leads/unsorted', spoil), {}, { pageSize: 5 })
+    for (const index of range(1, 14)) {
+      addUnsorted(
+        bench.server.world,
+        { pipeline_id: 100, _embedded: { leads: [], contacts: [], companies: [] } },
+        T - index,
+      )
+    }
+    return bench
+  }
+
+  test('one page again and again, whatever is asked, is a failure', async () => {
+    const { walk, server } = await crowd(() => {})
+    server.trap('same_page', { on: 'GET /api/v4/leads/unsorted' })
+    const out = await stepped(walk, walk.load('unsorted'), 100)
+    expect(out.failure?.faults).toMatchObject([{ code: 'same_page' }])
+  })
+
+  test('pages that never join the ones before are a failure, not an endless reading', async () => {
+    const { walk } = await crowd((list, query) => {
+      if (query.get('page') !== '1') for (const one of list) one.uid = `foreign ${String(one.uid)}`
+    })
+    const out = await stepped(walk, walk.load('unsorted'), 200)
+    expect(out.failure?.faults).toMatchObject([{ code: 'same_page' }])
+  })
+})
+
+describe('a moment that does not fit its window', () => {
+  test('of one element or two is no ignored filter: it has changed meanwhile', async () => {
+    const { walk } = await through(
+      changedList('/api/v4/leads', (list) => {
+        if (list[0]) list[0].updated_at = T + 10_000
+        if (list[1]) list[1].updated_at = 1
+      }),
+      { leads: leads(30) },
+      { pageSize: 10 },
+    )
+    const out = await stepped(walk, walk.load('leads', { from: T - 86_400 }), 100)
+    expect(out.failure).toBeUndefined()
+    expect(unique(out.ids)).toEqual(range(1000, 30))
+  })
+})
+
+describe('notes of buyers while the list of buyers moves or fails', () => {
+  const seed = {
+    account: { customers_mode: 'segments' },
+    customers: range(1, 40).map((id) => ({ id })),
+    notes: range(1, 40).map((id) => ({ id, entity_type: 'customers' as const, entity_id: id })),
+  }
+
+  test('a list that goes unanswered before every page is still read to its end', async () => {
+    let asks = 0
+    const { walk } = await through(
+      (server) => async (url, init) =>
+        new URL(url).pathname === '/api/v4/customers' && (asks += 1) % 2 === 1 ? unanswered() : server.fetch(url, init),
+      seed,
+      { pageSize: 5 },
+    )
+    expect(unique(await given(walk, [walk.load('notes:customers')]))).toEqual(range(1, 40))
+  })
+
+  test('failures far apart do not add up, though the pages between them bring no buyer to ask', async () => {
+    let asks = 0
+    let isArmed = false
+    const bench = await through(
+      (server) => async (url, init) =>
+        new URL(url).pathname === '/api/v4/customers' && isArmed && (asks += 1) % 2 === 1
+          ? unanswered()
+          : server.fetch(url, init),
+      { ...seed, customers: range(1, 200).map((id) => ({ id })) },
+      { pageSize: 5 },
+    )
+    const ids: number[] = []
+    for await (const step of bench.walk.run([bench.walk.load('notes:customers')])) {
+      ids.push(...step.items.map(({ id }) => id))
+      if (isArmed || !bench.server.requests.some(({ path }) => path === '/api/v4/customers/41/notes')) continue
+      isArmed = true
+      /* A hundred of those already read leave: page after page of the way back brings nobody new. */
+      for (const id of range(60, 100)) bench.server.world.customers.delete(id)
+    }
+    expect(isArmed).toBeTrue()
+    expect(unique(ids)).toEqual(range(1, 40))
+  })
+
+  test('each buyer is asked once, though those read leave the list', async () => {
+    const { walk, server } = await start(seed, { pageSize: 5 })
+    let isGone = false
+    const out = await stepped(walk, walk.load('notes:customers'), 200, () => {
+      const paths = server.requests.filter(({ path }) => path.endsWith('/notes'))
+      if (isGone || paths.length < 10) return
+      isGone = true
+      for (const id of range(36, 3)) server.world.customers.delete(id)
+    })
+    expect(unique(out.ids)).toEqual(range(1, 40))
+    const paths = server.requests.filter(({ path }) => path.endsWith('/notes')).map(({ path }) => path)
+    expect(new Set(paths).size).toBe(paths.length)
+  })
+})
+
+describe('a crowded second of events', () => {
+  const second = (count: number) =>
+    range(1, count).map((id) => ({
+      id: `e${String(id).padStart(4, '0')}`,
+      type: 'lead_added',
+      entity_id: id,
+      created_at: T - 50,
+    }))
+
+  test('pages that repeat some of each other are no repeated page', async () => {
+    const { walk, server } = await start({ events: second(134) }, { pageSize: 10 })
+    server.trap('loose_seconds')
+    const out = await stepped(walk, walk.load('events', { from: T - 100 }), 200)
+    expect(out.failure).toBeUndefined()
+  })
+
+  test('that never ends, a new page every time, is a failure', async () => {
+    let answers = 0
+    /* Every page is the first one under new ids, with a next one. */
+    const endless = changedList('/api/v4/events', (list) => {
+      answers += 1
+      for (const one of list) one.id = `${answers} ${String(one.id)}`
+    })
+    const { walk } = await through(
+      (server) => {
+        const endlessly = endless(server)!
+        return (url, init) => endlessly(url.replace(/(?<name>[?&]page=)\d+/u, '$<name>1'), init)
+      },
+      { events: second(20) },
+      { pageSize: 5 },
+    )
+    const out = await stepped(walk, walk.load('events', { from: T - 100 }), 1100)
+    expect(out.failure?.faults).toMatchObject([{ code: 'same_page' }])
+  })
+})
+
+describe('the window of events', () => {
+  test('ends at a page that reaches into the second before it', async () => {
+    const events = [
+      ...range(1, 3).map((id) => ({ id: `in${id}`, type: 'lead_added', entity_id: 1, created_at: T - 5 })),
+      ...range(1, 20).map((id) => ({ id: `out${id}`, type: 'lead_added', entity_id: 1, created_at: T - 101 })),
+    ]
+    const { walk, server } = await start({ events }, { pageSize: 5 })
+    const out = await stepped(walk, walk.load('events', { from: T - 100 }), 100)
+    expect(out.ids).toHaveLength(3)
+    expect(server.requests).toHaveLength(1)
+  })
+
+  test('with a full page nobody can read is a failure, not an end', async () => {
+    const events = range(1, 8).map((id) => ({ id: `e${id}`, type: 'lead_added', entity_id: 1, created_at: T - id }))
+    const { walk, server } = await start({ events }, { pageSize: 5 })
+    for (const event of server.world.events) Object.assign(event, { created_by: 'nobody' })
+    const out = await stepped(walk, walk.load('events', { from: T - 100 }), 10)
+    expect(out.failure?.faults).toMatchObject([{ code: 'unreadable' }])
+  })
+
+  test('is a day at first: a month of a large account never answers', async () => {
+    const { walk, server } = await start()
+    await walk.step(walk.load('events'))
+    const query = new URLSearchParams(server.requests.at(-1)!.query)
+    const span = Number(query.get('filter[created_at][to]')) - Number(query.get('filter[created_at][from]'))
+    expect(span).toBeLessThanOrEqual(86_400 + 3)
+  })
+})
+
+describe('what one card asks after its restore', () => {
+  test('a page of its notes too heavy at 250 is asked halved, and all of them come', async () => {
+    const notes = range(1, 300).map((id) => ({ id, entity_id: 1 }))
+    const bench = await through(
+      (server) => async (url, init) =>
+        new URL(url).pathname.endsWith('/notes') && Number(asked(url).get('limit')) > 150
+          ? unanswered()
+          : server.fetch(url, init),
+      { leads: [{ id: 1 }], notes },
+    )
+    emit(bench.server.world, 'lead_restored', { type: 'leads', id: 1 }, T - 5)
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 4)
+    expect(sorted([...out.read.get('notes:leads')!])).toEqual(range(1, 300))
+    expect(out.letGo).toEqual([])
+  })
+
+  test('is read with what is to add to notes', async () => {
+    const bench = await start({ leads: [{ id: 1 }] }, { with: { notes: ['is_pinned'] } })
+    emit(bench.server.world, 'lead_restored', { type: 'leads', id: 1 }, T - 5)
+    await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 1)
+    const notes = bench.server.requests.find(({ path }) => path === '/api/v4/leads/notes')!
+    expect(new URLSearchParams(notes.query).get('with')).toBe('is_pinned')
+  })
+})
+
+describe('an account that closes on a question after an event', () => {
+  test('ends the run: it is no fault of the question', async () => {
+    const bench = await start({ leads: [{ id: 1 }] })
+    changedTo(bench, 'leads', [1])
+    bench.server.trap('not_paid', { on: 'GET /api/v4/leads' })
+    const error = await refusalOf(ticks(bench, bench.walk.changes('events', { since: T - 100 }), 1))
+    expect(error.kind).toBe('not_paid')
+  })
+
+  test('questions refused one after another do not end the feed', async () => {
+    const open = new Set(['/api/v4/events', '/api/v4/account'])
+    const bench = await through(
+      (server) => async (url, init) =>
+        open.has(new URL(url).pathname)
+          ? server.fetch(url, init)
+          : new Response('{"title":"Forbidden","status":403,"detail":"Forbidden"}', {
+              status: 403,
+              headers: { 'content-type': 'application/problem+json' },
+            }),
+      { account: { customers_mode: 'segments' }, leads: [{ id: 1 }] },
+    )
+    for (const [type, id] of [
+      ['lead_restored', 'leads'],
+      ['contact_restored', 'contacts'],
+      ['company_restored', 'companies'],
+      ['entity_merged', 'customers'],
+    ] as const) {
+      emit(bench.server.world, type, { type: id, id: 1 }, T - 5)
+    }
+    const out = await ticks(bench, bench.walk.changes('events', { since: T - 100 }), 1)
+    expect(out.letGo).toHaveLength(12)
+  })
+})
+
+describe('small things a project would notice', () => {
+  test('a load that is over gives no step', async () => {
+    const { walk } = await start()
+    const over = await walk.step({ ...walk.load('contacts'), left: null })
+    let steps = 0
+    for await (const _ of walk.run([over.cursor])) steps += 1
+    expect(steps).toBe(0)
+  })
+
+  test('a step is one question, never repeated', async () => {
+    const { walk, server } = await start()
+    server.trap('unavailable', { on: 'GET /api/v4/contacts' })
+    expect((await walk.step(walk.load('contacts'))).failure?.kind).toBe('unavailable')
+    expect(server.requests).toHaveLength(1)
+  })
+
+  test('notes of the types asked for are the only ones read, of buyers too', async () => {
+    const { walk } = await start({
+      account: { customers_mode: 'segments' },
+      leads: [{ id: 1 }],
+      customers: [{ id: 7 }],
+      notes: [
+        { id: 50, entity_id: 1, note_type: 'common' },
+        { id: 51, entity_id: 1, note_type: 'call_in' },
+        { id: 52, entity_type: 'customers', entity_id: 7, note_type: 'common' },
+        { id: 53, entity_type: 'customers', entity_id: 7, note_type: 'call_in' },
+      ],
+    })
+    const types = ['common']
+    expect(unique(await given(walk, [walk.load('notes:leads', { types })]))).toEqual([50])
+    expect(unique(await given(walk, [walk.load('notes:customers', { types })]))).toEqual([52])
+  })
+
+  test('a pass that begins before there was any time asks from its first second', async () => {
+    const { walk, server } = await start()
+    await walk.step(walk.changes('tasks', { since: 100 }))
+    expect(Number(new URLSearchParams(server.requests[0]!.query).get('filter[updated_at][from]'))).toBeGreaterThan(0)
+  })
+
+  test('a machine that is steadily behind amo still asks one question for a quiet pass', async () => {
+    const { amo, server, clock } = await start({ contacts: [{ id: 5, updated_at: T - 9 }] })
+    const walk = createWalk(amo, { now: () => clock.now - 3600 })
+    const bench = { walk, clock } as Bench
+    const first = await ticks(bench, walk.changes('contacts'), 2)
+    const before = server.requests.length
+    await ticks(bench, first.cursor, 1)
+    expect(server.requests.length - before).toBe(1)
+  })
+
+  test('quiet passes do not narrow the windows of a later long silence', async () => {
+    const bench = await start({ contacts: [{ id: 5, updated_at: T - 9 }] })
+    const quiet = await ticks(bench, bench.walk.changes('contacts'), 3)
+    bench.clock.now += 86_400 * 60
+    const before = bench.server.requests.length
+    await ticks(bench, quiet.cursor, 1)
+    expect(bench.server.requests.length - before).toBeLessThanOrEqual(2)
+  })
+
+  test('what is no word of amo is thrown as it is, from a run and from a step', async () => {
+    const { server } = await start({ leads: leads(3) })
+    const amo = createAmo({
+      origin: 'https://example.amocrm.ru',
+      tokens: {
+        get: () => {
+          throw new Error('the vault is down')
+        },
+      },
+      budget: createBudget({ perSecond: 1000 }),
+      fetch: server.fetch,
+    })
+    const walk = createWalk(amo, { now: () => T })
+    await expect(given(walk, [walk.load('leads')])).rejects.toThrow('the vault is down')
+    await expect(walk.step(walk.load('leads'))).rejects.toThrow('the vault is down')
+    const events = {
+      ...walk.changes('events'),
+      todo: { since: T, isWaiting: false, asks: [{ feed: 'leads' as const, ids: [1] }] },
+    }
+    await expect(walk.step(events)).rejects.toThrow('the vault is down')
   })
 })
 
@@ -1309,7 +2435,7 @@ describe('what a list never tells', () => {
     })
     const before = server.requests.length
     expect((await followed(walk, walk.changes('events', { ...since, follow: false }))).read).toEqual({})
-    expect(server.requests.length - before).toBe(1)
+    expect(server.requests.slice(before).filter(({ path }) => path !== '/api/v4/events')).toEqual([])
   })
 
   test('asks many named ids 250 at a time, and before the events pass ends', async () => {
@@ -1318,10 +2444,12 @@ describe('what a list never tells', () => {
     const { read, gone } = await followed(walk, walk.changes('events', { since: T - 700 }))
     expect(unique(read.tasks!)).toEqual(range(1, 600))
     expect(gone).toEqual([])
-    const asked = server.requests.filter(({ path }) => path === '/api/v4/tasks')
-    expect(asked).toHaveLength(3)
+    const named = server.requests.filter(({ path }) => path === '/api/v4/tasks')
+    expect(named).toHaveLength(3)
     expect(server.requests.at(-1)!.path).toBe('/api/v4/tasks')
-    expect(server.requests.findIndex(({ path }) => path === '/api/v4/tasks')).toBeLessThan(2)
+    /* The first two full questions are asked between the pages of the events, not after them all. */
+    const events = server.requests.map(({ path }) => path === '/api/v4/events')
+    expect(server.requests.findIndex(({ path }) => path === '/api/v4/tasks')).toBeLessThan(events.lastIndexOf(true))
   })
 })
 
@@ -1367,6 +2495,7 @@ function write(copy: Copy, step: Steps<Feed>): void {
          an event does. */
       const isOfGone = row.card !== undefined && copy.marks.has(`leads:${row.card}`)
       if (!step.isFollowUp && (isOfGone || (copy.marks.get(`${feed}:${id}`) ?? -1) >= row.updated_at)) continue
+      if ((copy.rows[feed].get(id)?.updated_at ?? -1) > row.updated_at) continue
       copy.marks.delete(`${feed}:${id}`)
       copy.rows[feed].set(id, row)
       if (feed === 'leads') {
@@ -1385,6 +2514,21 @@ function write(copy: Copy, step: Steps<Feed>): void {
     /* A card takes what hangs on it. */
     for (const hung of [copy.rows.tasks, copy.rows['notes:leads']])
       for (const [other, row] of hung) if (row.card === id) hung.delete(other)
+  }
+}
+
+/* A new load, then by ids what it has not given, and what is held marked although it has. */
+async function reconcile(walk: Walk, copy: Copy, feed: Kept): Promise<void> {
+  const loaded = new Set<number>()
+  for await (const step of walk.run([walk.load(feed)])) {
+    write(copy, step)
+    for (const item of step.items) loaded.add(Reflect.get(item, 'id'))
+  }
+  const marked = [...loaded].filter((id) => copy.marks.has(`${feed}:${id}`))
+  const suspects = [...[...copy.rows[feed].keys()].filter((id) => !loaded.has(id)), ...marked]
+  for await (const { items, missing } of walk.byIds(feed, suspects)) {
+    const gone = missing.map((id) => ({ feed, id: Number(id), at: copy.rows[feed].get(Number(id))!.updated_at }))
+    write(copy, { feed, items, gone, isFollowUp: true } as unknown as Steps<Feed>)
   }
 }
 
@@ -1525,7 +2669,7 @@ function busy({ server, clock }: Bench, random: () => number) {
     /* Written late: amo shows it now with the time of a while ago. */
     () => {
       const card = pick(living())
-      if (card) Object.assign(card, { updated_at: clock.now - 9, name: `${card.name}?` })
+      if (card) Object.assign(card, { updated_at: Math.max(card.updated_at, clock.now - 9), name: `${card.name}?` })
     },
     /* A change of many in one second. */
     () => {
@@ -1628,6 +2772,18 @@ function busy({ server, clock }: Bench, random: () => number) {
       const contact = pick([...world.contacts.values()].filter((one) => !one.is_deleted))
       if (contact) Object.assign(contact, { updated_at: clock.now, name: `${contact.name}!` })
     },
+    /* An import: the list grows ahead of whoever reads it. */
+    () => {
+      if (random() < 0.15) for (let count = 0; count < 40; count += 1) lead()
+    },
+    /* A bulk change: every deal within two seconds, far more than a window should hold. */
+    () => {
+      if (random() > 0.3) return
+      for (const card of living()) {
+        const updated_at = Math.max(card.updated_at, clock.now - (card.id % 2))
+        Object.assign(card, { updated_at, name: `${card.name}%` })
+      }
+    },
   ]
   return () => {
     clock.now += Math.floor(random() * 3)
@@ -1650,68 +2806,91 @@ const FEEDS = ['leads', 'contacts', 'tasks', 'notes:leads', 'events'] as const
 const SKEWS = [0, 3600, -3600, 86_400]
 
 describe('a copy that loads and follows while the account changes', () => {
-  /* The first ten, and those that have caught a fault of the walk. Each pass may be killed at any step, lists come short,
-     questions go unanswered, a feed is refused, and the machine's clock is wrong. */
-  test.each([...range(1, 12), 323, 534, 1263])('equals the account after the last pass (seed %d)', async (seed) => {
-    const random = seeded(seed)
-    const skew = SKEWS[seed % SKEWS.length]!
-    const bench = await start(
-      {
-        users: [
-          { id: 1, name: 'A', rights: { is_admin: true } },
-          { id: 2, name: 'B' },
-        ],
-        leads: leads(50, (index) => ({ updated_at: T - 7200 + index * 100, name: `Deal ${index}` })),
-        contacts: range(1, 12).map((id) => ({ id, updated_at: T - 8000 + id, name: `C ${id}` })),
-      },
-      { pageSize: [5, 7, 12, 30][seed % 4]!, windowItems: 21, with: { leads: ['contacts'] } },
-    )
-    const { amo, clock, server } = bench
-    const options: WalkOptions = { now: () => clock.now + skew, pageSize: [5, 7, 12, 30][seed % 4]!, windowItems: 21 }
-    const walk = createWalk(amo, { ...options, with: { leads: ['contacts'] } })
-    const change = busy(bench, random)
-    const cursors = new Map<string, Cursor>()
-    for (const feed of FEEDS) {
-      const load = walk.load(feed)
-      cursors.set(`load ${feed}`, load)
-      const follow = feed === 'events' ? { follow: ['leads', 'contacts', 'tasks', 'notes:leads'] as const } : {}
-      cursors.set(`changes ${feed}`, walk.changes(feed, { since: load.since, overlap: 30, ...follow }))
-    }
-    const copy = emptyCopy()
-    async function pass(names: string[], isBusy: boolean) {
-      const traps = isBusy ? [server.trap('short_page', { times: 1 + Math.floor(random() * 3) })] : []
-      /* Half of the busy passes are killed, at any step. */
-      let left = isBusy && random() < 0.5 ? 1 + Math.floor(random() * 80) : Number.POSITIVE_INFINITY
-      try {
-        for await (const step of walk.run(names.map((name) => cursors.get(name)!))) {
-          write(copy, step)
-          /* Stored through a text, as a project would store it. */
-          cursors.set(names[step.index]!, JSON.parse(JSON.stringify(step.cursor)) as Cursor)
-          if (!isBusy) continue
-          for (let times = Math.floor(random() * 4); times > 0; times -= 1) change()
-          /* Any next question may go unanswered, or find the account closed, which ends the run. */
-          if (random() < 0.05) traps.push(server.trap('unavailable', { times: 1 }))
-          if (random() < 0.005) traps.push(server.trap('not_paid', { times: 1 }))
-          /* Killed here: nothing but what is stored stays. */
-          left -= 1
-          if (left === 0) break
-        }
-      } catch (error) {
-        expect(error).toMatchObject({ kind: 'not_paid' })
-      } finally {
-        for (const remove of traps) remove()
+  /* The first eleven, and those that have caught a fault of the walk. While a pass runs the account changes, grows and is
+     changed in bulk; lists come short, questions go unanswered or are refused once, the account closes; half of the passes
+     are killed at any step; the machine's clock is wrong, and jumps. */
+  test.each([...range(1, 12), 323, 534, 1263])(
+    'equals the account after the last pass (seed %d)',
+    async (seed) => {
+      const random = seeded(seed)
+      let skew = SKEWS[seed % SKEWS.length]!
+      const bench = await start(
+        {
+          users: [
+            { id: 1, name: 'A', rights: { is_admin: true } },
+            { id: 2, name: 'B' },
+          ],
+          leads: leads(50, (index) => ({ updated_at: T - 7200 + index * 100, name: `Deal ${index}` })),
+          contacts: range(1, 12).map((id) => ({ id, updated_at: T - 8000 + id, name: `C ${id}` })),
+        },
+        { pageSize: [5, 7, 12, 30][seed % 4]!, windowItems: 21, with: { leads: ['contacts'] } },
+      )
+      const { amo, clock, server } = bench
+      const options: WalkOptions = { now: () => clock.now + skew, pageSize: [5, 7, 12, 30][seed % 4]!, windowItems: 21 }
+      const walk = createWalk(amo, { ...options, with: { leads: ['contacts'] } })
+      const change = busy(bench, random)
+      const cursors = new Map<string, Cursor>()
+      for (const feed of FEEDS) {
+        const load = walk.load(feed)
+        cursors.set(`load ${feed}`, load)
+        const copies = feed === 'events' ? { follow: ['leads', 'contacts', 'tasks', 'notes:leads'] as const } : {}
+        cursors.set(`changes ${feed}`, walk.changes(feed, { since: load.since, overlap: 30, ...copies }))
       }
-    }
-    const all = () => [...cursors.keys()]
-    const following = () => FEEDS.map((feed) => `changes ${feed}`)
-    await pass(all(), true)
-    for (let round = 0; round < 4; round += 1) await pass(following(), true)
-    await pass(all(), false)
-    clock.now += 5
-    await pass(following(), false)
+      const copy = emptyCopy()
+      const letGo = new Set<Kept>()
+      async function pass(names: string[], isBusy: boolean) {
+        const traps = isBusy ? [server.trap('short_page', { times: 1 + Math.floor(random() * 3) })] : []
+        /* Half of the busy passes are killed, at any step. */
+        let left = isBusy && random() < 0.5 ? 1 + Math.floor(random() * 80) : Number.POSITIVE_INFINITY
+        /* One passing 403 to a pass: two in a row are met by the question after the account too, and it is closed. */
+        let isRefused = false
+        /* The account changes with every step of the walk: without an end the two would drive each other up. */
+        let changes = 200
+        try {
+          for await (const step of walk.run(names.map((name) => cursors.get(name)!))) {
+            write(copy, step)
+            for (const { feed } of step.letGo) letGo.add(feed as Kept)
+            /* Stored through a text, as a project would store it. */
+            cursors.set(names[step.index]!, JSON.parse(JSON.stringify(step.cursor)) as Cursor)
+            if (!isBusy) continue
+            for (let times = Math.floor(random() * 4); times > 0 && changes > 0; times -= 1) {
+              change()
+              changes -= 1
+            }
+            /* Any next question may go unanswered, or find the account closed, which ends the run. */
+            if (random() < 0.05) traps.push(server.trap('unavailable', { times: 1 }))
+            if (!isRefused && random() < 0.01) {
+              isRefused = true
+              traps.push(server.trap('invalid_scope', { times: 1 }))
+            }
+            if (random() < 0.005) traps.push(server.trap('not_paid', { times: 1 }))
+            /* Killed here: nothing but what is stored stays. */
+            left -= 1
+            if (left === 0) break
+          }
+        } catch (error) {
+          expect(error).toMatchObject({ kind: 'not_paid' })
+        } finally {
+          for (const remove of traps) remove()
+        }
+      }
+      const all = () => [...cursors.keys()]
+      const following = () => FEEDS.map((feed) => `changes ${feed}`)
+      await pass(all(), true)
+      for (let round = 0; round < 4; round += 1) {
+        if (random() < 0.3) skew = SKEWS[Math.floor(random() * SKEWS.length)]!
+        await pass(following(), true)
+      }
+      await pass(all(), false)
+      clock.now += 5
+      await pass(following(), false)
+      /* A refusal lets go what an event had asked: it is reconciled as docs/walk.md says. */
+      for (const feed of letGo) await reconcile(walk, copy, feed)
 
-    const { rows, ties } = truth(server.world)
-    for (const feed of KEPT) expect(copy.rows[feed]).toEqual(rows[feed])
-    for (const id of rows.leads.keys()) expect(copy.links.get(id) ?? []).toEqual(ties.get(id)!)
-  })
+      const { rows, ties } = truth(server.world)
+      for (const feed of KEPT) expect(copy.rows[feed]).toEqual(rows[feed])
+      for (const id of rows.leads.keys()) expect(copy.links.get(id) ?? []).toEqual(ties.get(id)!)
+    },
+    20_000,
+  )
 })

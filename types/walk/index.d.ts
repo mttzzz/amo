@@ -7,7 +7,7 @@ import type { Rejected } from './page.js'
 import type { Step } from './step.js'
 export type { Cursor, Feed, Followed } from './cursor.js'
 export type { ItemOf, WalkWith } from './feeds.js'
-export { FOLLOW_UP_TYPES, type Gone } from './follow.js'
+export { FOLLOW_UP_TYPES, type Gone, type LetGo } from './follow.js'
 export type { Rejected } from './page.js'
 export type { Step } from './step.js'
 /** A step of `run`: `feed` tells what its items are, `index` which of the cursors given it has moved. */
@@ -48,6 +48,8 @@ export interface ChangesOptions {
    * steps of these feeds: all of them by default, `false` for none.
    */
   follow?: readonly Followed[] | false
+  /** Of `events`: the types of notes kept, for the notes of a card read anew; every type by default. */
+  noteTypes?: readonly string[]
 }
 export interface RunOptions {
   signal?: AbortSignal
@@ -65,7 +67,7 @@ export interface Walk {
   load: <F extends Feed>(feed: F, options?: LoadOptions) => Cursor<F>
   /** A cursor over what changes: every run of it reads what is new since the last. */
   changes: <F extends Feed>(feed: F, options?: ChangesOptions) => Cursor<F>
-  /** One step: at most one request. */
+  /** One step: at most one request. What fails of the feed is in the step; what closes the account is thrown. */
   step: <F extends Feed>(
     cursor: Cursor<F>,
     options?: {
@@ -75,8 +77,9 @@ export interface Walk {
   /**
    * Steps of several cursors until each pass is over, in turns; several of one feed, over different ranges, run side by
    * side too. An item may come twice; none is missed, but for what docs/walk.md tells. A feed that fails by itself gives a
-   * step with its `failure` and leaves the others going. What closes the account (`limited`, `blocked`, `not_paid`,
-   * `unauthorized`, `moved`) and the signal end the run, after what was under way has been given.
+   * step with its `failure` and leaves the others going: a feed whose last step has a `failure` and is not `done` has not
+   * finished. What closes the account (`limited`, `blocked`, `not_paid`, `unauthorized`, `moved`) and the signal end the
+   * run, after what was under way has been given.
    */
   run: <F extends Feed>(cursors: readonly Cursor<F>[], options?: RunOptions) => AsyncGenerator<Steps<F>, void, void>
   /** By ids, a request at a time: what comes, and who is not there. For a reconciliation of what a copy holds. */

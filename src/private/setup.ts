@@ -3,7 +3,7 @@ import { z } from '#zod'
 import { readBody } from '../answers.ts'
 import type { Directory } from '../directory.ts'
 import { AmoError, isAmoError } from '../errors.ts'
-import { checked, checkId } from '../requests.ts'
+import { afterWrite, checked, checkId } from '../requests.ts'
 import { keepable } from '../text.ts'
 import type { Transport } from '../transport.ts'
 import { mapOf } from './shapes.ts'
@@ -138,6 +138,23 @@ export function createSetup(transport: Transport, directory: Directory): Setup {
     throw new AmoError('invalid', { operation, status: answer.status, faults: [{ path: 'name', code: 'refused' }] })
   }
 
+  /* Whether it was there is asked before: afterwards «gone» and «never there» look alike, whatever the answer says. */
+  async function removeDepartment(id: number): Promise<boolean> {
+    checkId(REMOVE_DEPARTMENT, id)
+    if (!(await departments()).includes(id)) return false
+    const answer = await transport.send(REMOVE_DEPARTMENT, { path: { id }, form: {} })
+    const isRefused = await afterWrite(
+      REMOVE_DEPARTMENT,
+      async () =>
+        readBody(departmentShape, REMOVE_DEPARTMENT, answer).status !== 'ok' && (await departments()).includes(id),
+    )
+    if (isRefused) {
+      const faults = [{ path: 'id', code: 'refused' }]
+      throw new AmoError('invalid', { operation: REMOVE_DEPARTMENT, status: answer.status, faults })
+    }
+    return true
+  }
+
   async function shelve(pipelineId: number, is_archive: boolean): Promise<void> {
     checkId(ARCHIVE, pipelineId)
     try {
@@ -169,7 +186,7 @@ export function createSetup(transport: Transport, directory: Directory): Setup {
       const form = { name: checked(RENAME_DEPARTMENT, departmentName, name) }
       if (!(await department(RENAME_DEPARTMENT, id, form))) throw missing(RENAME_DEPARTMENT)
     },
-    remove: (id) => department(REMOVE_DEPARTMENT, id, {}),
+    remove: removeDepartment,
   }
 
   const taskTypes: Setup['taskTypes'] = {

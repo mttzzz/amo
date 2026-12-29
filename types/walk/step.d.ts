@@ -2,7 +2,7 @@
 import type { AmoError } from '../errors.js'
 import type { Cursor, Feed, Followed } from './cursor.js'
 import type { ItemOf } from './feeds.js'
-import type { Gone } from './follow.js'
+import type { Gone, LetGo } from './follow.js'
 import type { Rejected } from './page.js'
 type Given<F extends Feed> = F extends 'events'
   ? {
@@ -20,13 +20,15 @@ export type Step<F extends Feed = Feed> = Given<F> & {
   rejected: Rejected[]
   /** What is no longer in the account. A card gone takes its tasks and notes with it. */
   gone: Gone[]
+  /** What an event asked for and the walk has given up: ask these by `byIds`, or reconcile. */
+  letGo: LetGo[]
   /** The items were asked for by name after an event: they are what amo holds now, whatever a copy has marked gone. */
   isFollowUp?: true
   /** What to store, in the same transaction as the items. */
   cursor: Cursor<F>
   /** The pass is over: a load is finished, the changes are caught up until the next one. */
   done: boolean
-  /** amo has not answered this question: the cursor asks a narrower one, or the same again. */
+  /** amo has not answered this question, or has refused it. The cursor is one that can go on. */
   failure?: AmoError
 }
 // oxlint-disable-next-line unicorn/require-module-specifiers -- else a declaration file exports all it declares.

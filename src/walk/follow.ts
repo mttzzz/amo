@@ -1,7 +1,8 @@
-// What no list tells and the events do: who is gone, whose ties have changed, what to read again.
+// What no list tells and the events do: who is gone, whose ties have changed, what to read again. The questions this
+// asks wait in the cursor as a queue: one that is not answered is cut in halves and goes to its end.
 
 import type { Event } from '../events.ts'
-import type { CardType, Feed, Followed, Todo } from './cursor.ts'
+import type { Ask, CardType, Feed, Followed, Todo } from './cursor.ts'
 
 /** Gone from the account: a copy whose `updated_at` is later than `at` has been written since. */
 export interface Gone {
@@ -11,27 +12,18 @@ export interface Gone {
   at: number
 }
 
-const CARD = new Map<string, CardType>([
-  ['lead', 'leads'],
-  ['contact', 'contacts'],
-  ['company', 'companies'],
-  ['customer', 'customers'],
-])
-const cardOf = (singular: unknown): CardType | undefined =>
-  typeof singular === 'string' ? CARD.get(singular) : undefined
+/**
+ * What an event asked for and the walk could not get: ask these by `byIds`, or reconcile. With `card`, `ids` are cards
+ * whose tasks or notes (as `feed` says) were not read; without, the cards or tasks themselves.
+ */
+export interface LetGo {
+  feed: Followed
+  ids: number[]
+  card?: CardType
+}
 
-const listsOf = (lists: Todo['ids']): Todo['ids'] =>
-  Object.fromEntries(Object.entries(lists).map(([feed, list]) => [feed, [...list]]))
-
-/** A cursor that was given out is never changed under its holder. */
-export const copyOf = ({ ids, again, of }: Todo): Todo => ({
-  ids: listsOf(ids),
-  again: listsOf(again),
-  of: of.map((one) => ({ ...one, cards: [...one.cards] })),
-})
-
-export const isIdle = ({ ids, again, of }: Todo): boolean =>
-  of.length === 0 && [...Object.values(ids), ...Object.values(again)].every((list) => list.length === 0)
+/** Ids asked by name in one request. */
+export const IDS_AT_ONCE = 250
 
 /** The event types a walk acts on, for `types` of the events feed where no other events are wanted. */
 export const FOLLOW_UP_TYPES: readonly string[] = [
@@ -58,34 +50,53 @@ export const FOLLOW_UP_TYPES: readonly string[] = [
   'customer_unlinked',
 ]
 
-const wait = (lists: Todo['ids'], feed: Followed, id: number): void => {
-  const list = (lists[feed] ??= [])
-  if (!list.includes(id)) list.push(id)
+const CARD: Record<string, CardType> = {
+  lead: 'leads',
+  contact: 'contacts',
+  company: 'companies',
+  customer: 'customers',
+}
+const cardOf = (singular: unknown): CardType | undefined =>
+  typeof singular === 'string' && Object.hasOwn(CARD, singular) ? CARD[singular] : undefined
+
+/** A cursor that was given out is never changed under its holder. */
+export const copyOf = ({ since, isWaiting, asks }: Todo): Todo => ({
+  since,
+  isWaiting,
+  asks: asks.map((one) => ({ ...one, ids: [...one.ids] })),
+})
+
+/** Where a new question goes: behind those that wait their turn, before those amo has not answered. */
+export function queue(asks: Ask[], ask: Ask): void {
+  const slow = asks.findIndex((one) => one.isSlow)
+  asks.splice(slow === -1 ? asks.length : slow, 0, ask)
 }
 
-function reread(todo: Todo, card: CardType, id: number, feeds: ReadonlySet<Followed>): void {
-  for (const feed of ['tasks', `notes:${card}`] as const) {
-    if (!feeds.has(feed)) continue
-    const entry = todo.of.find((one) => one.feed === feed && one.card === card && !one.place)
-    if (!entry) todo.of.push({ feed, card, cards: [id] })
-    else if (!entry.cards.includes(id)) entry.cards.push(id)
-  }
+/* One id to one question: it joins one that has room and has not been asked yet, unless one already holds it. A list
+   being read page by page takes no more: what comes now is read in a list of its own. */
+function add(asks: Ask[], feed: Followed, id: number, card?: CardType): void {
+  const alike = asks.filter((one) => one.feed === feed && one.card === card && !one.place)
+  if (alike.some((one) => one.ids.includes(id))) return
+  const open = alike.find((one) => !one.isAgain && !one.isSlow && one.ids.length < IDS_AT_ONCE)
+  if (open) open.ids.push(id)
+  else queue(asks, { feed, ids: [id], ...(card && { card }) })
 }
 
 /**
- * What these events ask of copies of the feeds in `follow`, added to what already waits. Whether a card or a task is
- * there or gone is asked of amo, so the order of events does not matter; a deleted note never comes back by itself, so
- * the event's word is taken for it.
+ * What these events ask of copies of the feeds in `follow`, added to what already waits; `since` is the oldest second of
+ * the pass they come from. Whether a card or a task is there or gone is asked of amo, so the order of events does not
+ * matter; a deleted note never comes back by itself, so the event's word is taken for it.
  */
 export function follow(
   events: readonly Event[],
   feeds: ReadonlySet<Followed>,
   before: Todo | undefined,
+  since: number,
 ): { todo: Todo | undefined; gone: Gone[] } {
-  const todo: Todo = before ? copyOf(before) : { ids: {}, again: {}, of: [] }
+  const todo: Todo = before ? copyOf(before) : { since, isWaiting: false, asks: [] }
   const gone: Gone[] = []
   const ask = (feed: Followed | undefined, id: number) => {
-    if (feed && feeds.has(feed)) wait(todo.ids, feed, id)
+    if (feed && feeds.has(feed)) add(todo.asks, feed, id)
   }
 
   for (const event of events) {
@@ -111,10 +122,12 @@ export function follow(
         /* A restore brings tasks and notes back with no event, a merge copies the notes of the cards taken in under new
            ids and old times: both are read anew. */
         ask(card, id)
-        reread(todo, card, id, feeds)
+        for (const feed of ['tasks', `notes:${card}`] as const) {
+          if (feeds.has(feed)) add(todo.asks, feed, id, card)
+        }
       }
     }
   }
 
-  return { todo: isIdle(todo) ? undefined : todo, gone }
+  return { todo: todo.asks.length > 0 ? todo : undefined, gone }
 }

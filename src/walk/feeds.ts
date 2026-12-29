@@ -174,18 +174,19 @@ export function eventsListing<F extends Feed>(
   }
 }
 
-/** The tasks or the notes of these cards, by id; notes of buyers, of one buyer. */
+/** The tasks or the notes (of `types`) of these cards, by id; notes of buyers, of one buyer. */
 export function ofListing(
   feed: Feed,
   card: CardType,
   cards: readonly number[],
+  types: readonly string[] | undefined,
   options: WalkWith,
 ): Listing<ItemOf<Feed>> {
   if (feed === 'tasks') {
     const query = { 'filter[entity_type]': card, 'filter[entity_id][]': cards, 'order[id]': 'asc' }
     return { ...addressOf(feed), shape: shapeOf(feed), query }
   }
-  const query = { 'order[id]': 'asc', with: withOf(feed, options) }
+  const query = { 'order[id]': 'asc', 'filter[note_type][]': types, with: withOf(feed, options) }
   const shape = shapeOf(feed)
   if (card === 'customers') {
     const operation = 'GET /api/v4/customers/{id}/notes'

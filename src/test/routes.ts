@@ -145,7 +145,7 @@ import { getCurrent, getLimits, getManagers, renameSource, searchAll, sumStages 
 import { avatar, chatHistory, chatSend, chatSession, mailThread } from './private-chats.ts'
 import { acceptMany, closeTasks, declineMany, jobState, leadsList, setJob } from './private-jobs.ts'
 import { calendarDay, oldList } from './private-lists.ts'
-import { contactDoubles, leadDoubles, mergeInfo, mergeSave, timeline, unmerge } from './private-merge.ts'
+import { contactDoubles, leadDoubles, mergeInfo, mergeSave, setLinks, timeline, unmerge } from './private-merge.ts'
 import {
   addDepartment,
   archivePipeline,
@@ -494,6 +494,7 @@ const ROUTES: Route[] = [
   route('POST', '/ajax/merge/{entity}/info', mergeInfo),
   route('POST', '/ajax/merge/{entity}/save', mergeSave),
   route('POST', '/ajax/v2/double/unmerge', unmerge),
+  route('POST', '/ajax/v1/links/set', setLinks),
   route('GET', '/ajax/v3/{entity}/{id}/events_timeline', timeline),
   route('POST', '/ajax/v1/multiactions/set', setJob),
   route('GET', '/ajax/v1/multiactions/status', jobState),

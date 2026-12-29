@@ -4,7 +4,7 @@ import { readBody } from '../answers.ts'
 import type { Directory } from '../directory.ts'
 import { AmoError, type Fault } from '../errors.ts'
 import { encodeFields, type FieldInputs, type WriteOptions } from '../fields.ts'
-import { tagNames } from '../inputs.ts'
+import { Draft } from '../inputs.ts'
 import { pagesOf } from '../pages.ts'
 import { afterWrite, checked, checkId } from '../requests.ts'
 import { softObject } from '../shapes/soft.ts'
@@ -19,6 +19,9 @@ import { startedJob } from './shapes.ts'
    takes. A job is «done» also when nothing was changed, so the cards named are read again afterwards. Never type 8 of this
    address: it writes to people. */
 
+/* The stages every pipeline closes its deals in. */
+const WON = 142
+const LOST = 143
 const SET = 'POST /ajax/v1/multiactions/set'
 const COUNT = 'POST /ajax/leads/list/'
 const ENTITY: Readonly<Record<Listed, number>> = { contacts: 1, leads: 2, companies: 3, tasks: 4 }
@@ -126,7 +129,7 @@ const cardShape = softObject({
       }),
     )
     .nullish(),
-  _embedded: softObject({ tags: z.array(softObject({ name: z.string() })).nullish() }).optional(),
+  _embedded: softObject({ tags: z.array(softObject({ id: z.int(), name: z.string() })).nullish() }).optional(),
 })
 type CardRead = z.infer<typeof cardShape>
 
@@ -211,8 +214,9 @@ export function createJobs(transport: Transport, directory: Directory): Jobs {
     return readBody(softObject({ count: z.int() }), COUNT, await transport.send(COUNT, parts)).count
   }
 
-  /* How many deals the official list has under the conditions it knows. */
-  async function official({ statuses, responsible_user_id }: LeadFilter): Promise<number> {
+  /* How many deals the official list has under the conditions of the filter: what it cannot ask for (tags, and, without
+     a stage, only the open ones) is chosen here. */
+  async function official({ statuses, responsible_user_id, tags }: LeadFilter): Promise<number> {
     const users = responsible_user_id === undefined ? undefined : [responsible_user_id].flat()
     const query: Record<string, Scalar | readonly Scalar[]> = {}
     for (const [index, { pipeline_id, status_id }] of (statuses ?? []).entries()) {
@@ -230,7 +234,12 @@ export function createJobs(transport: Transport, directory: Directory): Jobs {
         (!statuses || statuses.some((one) => one.status_id === card.status_id && one.pipeline_id === card.pipeline_id)),
     }
     let found = 0
-    for await (const { items, rejected } of pagesOf(transport, request)) found += items.length + rejected.length
+    const takes = (card: CardRead): boolean =>
+      (statuses !== undefined || (card.status_id !== WON && card.status_id !== LOST)) &&
+      (tags === undefined || (card._embedded?.tags ?? []).some((tag) => tags.includes(tag.id)))
+    for await (const { items, rejected } of pagesOf(transport, request)) {
+      found += items.filter(takes).length + rejected.length
+    }
     return found
   }
 
@@ -247,20 +256,21 @@ export function createJobs(transport: Transport, directory: Directory): Jobs {
         throw new AmoError('not_found', { operation: SET, faults })
       }
     }
-    if (responsible_user_id !== undefined) {
-      const people = new Set((await readPeople(transport)).map((person) => person.id))
-      if ([responsible_user_id].flat().some((user) => !people.has(user))) {
+    /* Somebody switched off may still have deals to hand over: the dictionary of people knows him. */
+    for (const user of responsible_user_id === undefined ? [] : [responsible_user_id].flat()) {
+      // oxlint-disable-next-line no-await-in-loop -- the dictionary is remembered
+      if (!(await directory.person(user))) {
         const faults = [{ path: 'filter.responsible_user_id', code: 'not_found' }]
         throw new AmoError('not_found', { operation: SET, faults })
       }
     }
     const taken = await count(filter)
-    if (taken === 0) return null
     const most = await official(filter)
-    if (taken > most) {
+    /* More than asked is a condition amo has dropped; nobody where the list has deals is a count that does not hold. */
+    if (taken > most || (taken === 0 && most > 0)) {
       throw new AmoError('invalid', { operation: SET, faults: [{ path: 'filter', code: 'not_obeyed' }] })
     }
-    return most
+    return taken === 0 ? null : most
   }
 
   async function start(
@@ -338,8 +348,10 @@ export function createJobs(transport: Transport, directory: Directory): Jobs {
     },
     async tags(what, target, change) {
       const { add = [], remove = [] } = checked(SET, tagShape, change)
-      const added = tagNames(add)
-      const removed = tagNames(remove)
+      const draft = new Draft(SET)
+      const added = draft.tags(add, 'add')
+      const removed = draft.tags(remove, 'remove')
+      draft.finish()
       if (added.length + removed.length === 0) return null
       const data = { tags: [...added, ...removed.map((tag) => ({ ...tag, deleted: true }))] }
       const tagged = (card: CardRead): boolean => {
@@ -351,7 +363,9 @@ export function createJobs(transport: Transport, directory: Directory): Jobs {
       return start(what, ACTION.tags, data, target, unchanged(what, tagged))
     },
     async fields(what, target, inputs, options) {
-      /* `check` asks amo anew for a field or an option it does not remember. */
+      /* A job does not refuse a field or an option that has been removed: it passes over it and calls itself done. So
+         it goes by the lists as they are now, not as remembered. */
+      await directory.forget('fields', what)
       const faults: Fault[] = [...(await directory.check(what, inputs, options)).problems]
       const known = await directory.fields(what)
       const { encoded } = encodeFields(known, inputs, options)

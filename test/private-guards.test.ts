@@ -6,7 +6,6 @@ import { createPrivate } from '../src/private/index.ts'
 import type { MergeReceipt } from '../src/private/index.ts'
 import { momentReader } from '../src/private/moments.ts'
 import { type AmoServer, startAmo, type StartOptions } from '../src/test/index.ts'
-import { addLink } from '../src/test/world.ts'
 import { clientOf, flush, refusalOf } from './support.ts'
 
 /* THE SAFEGUARDS OF `/private`: what keeps a write from being half told, a changed answer from passing for an empty one. */
@@ -100,20 +99,44 @@ const SEED: StartOptions = {
 const writes = (server: AmoServer) =>
   server.requests.filter((request) => request.method !== 'GET' && request.path.startsWith('/api/v4/'))
 
-test('a merge gives its receipt before it writes back, and nothing that fails after is told as nothing written', async () => {
+const saves = (server: AmoServer) => server.requests.filter((request) => request.path.endsWith('/save'))
+
+test('a refusal of a department that is there is a refusal; a tab said to be taken off and still there is not known', async () => {
+  const worded = () => Response.json({ data: 'no, in any language' })
+  const renaming = await start(SEED, instead('POST', '/ajax/groups/set/', worded))
+  const { id } = await renaming.own.departments.add('Sellers')
+  expect((await refusalOf(renaming.own.departments.rename(id, 'Buyers'))).kind).toBe('invalid')
+  const removing = await start(SEED, instead('POST', '/ajax/groups/del/', worded))
+  const made = await removing.own.departments.add('Sellers')
+  expect((await refusalOf(removing.own.departments.remove(made.id))).kind).toBe('invalid')
+  const done = () => Response.json({ response: { linked_types: { delete: { linked_types: [], errors: [] } } } })
+  /* A rename takes off and puts on: two requests of its own go through first. */
+  const tabs = await start({ widgets: [{ code: 'w' }] }, instead('POST', 'linked_types/set', done, 2))
+  await tabs.own.tabs.rename('leads', 'w', 'One')
+  expect((await refusalOf(tabs.own.tabs.unlink('leads', 'w'))).kind).toBe('unknown_outcome')
+})
+
+test('the receipt is given before amo is asked to merge, and nothing that fails after is told as nothing written', async () => {
   const { server, own } = await start(SEED, instead('PATCH', '/api/v4/contacts/1', broken))
   let receipt: MergeReceipt | undefined
   const merging = own.duplicates.merge('contacts', [1, 2], {
     prefer: { name: 2 },
-    onMerged: (given) => {
+    onReceipt: (given) => {
       receipt = given
-      expect(writes(server)).toEqual([])
+      expect(saves(server)).toEqual([])
     },
   })
   expect(await refusalOf(merging)).toMatchObject({ kind: 'unknown_outcome' })
   expect(receipt).toMatchObject({ id: 1, merged: [2], before: [{ first_name: 'Ann' }, { first_name: 'Bob' }] })
   const gone = await start(SEED, instead('GET', 'multiactions/status', broken))
   expect(await refusalOf(gone.own.duplicates.merge('contacts', [1, 2]))).toMatchObject({ kind: 'unknown_outcome' })
+  /* A receipt that cannot be stored, and nothing is merged. */
+  const full = await start(SEED)
+  const refused = full.own.duplicates.merge('contacts', [1, 2], {
+    onReceipt: () => Promise.reject(new Error('disk full')),
+  })
+  expect(await refused.catch((error: unknown) => error)).toEqual(new Error('disk full'))
+  expect(saves(full.server)).toEqual([])
 })
 
 test('a read that fails after amo has merged, or unmerged, is not told as nothing written', async () => {
@@ -122,32 +145,32 @@ test('a read that fails after amo has merged, or unmerged, is not told as nothin
   let isUndone = false
   const down: Bend = (fetch) => async (url, init) => {
     isUndone ||= url.includes('double/unmerge')
-    return isUndone && init.method === 'GET' && url.includes('/api/v4/contacts?') ? broken() : fetch(url, init)
+    return isUndone && url.includes('multiactions/status') ? broken() : fetch(url, init)
   }
   const { own } = await start(SEED, down)
   const receipt = await own.duplicates.merge('contacts', [1, 2])
   expect(await refusalOf(own.duplicates.undo(receipt))).toMatchObject({ kind: 'unknown_outcome' })
 })
 
-test('an undoing that has failed in the middle is called again, and later writes stay and are named', async () => {
-  let isDown = false
-  const down: Bend = (fetch) => async (url, init) =>
-    isDown && init.method === 'PATCH' && url.includes('/api/v4/') ? broken() : fetch(url, init)
-  const { server, amo, own } = await start(SEED, down)
-  const receipt = await own.duplicates.merge('contacts', [1, 2], { prefer: { name: 2 } })
-  expect(server.world.contacts.get(1)).toMatchObject({ name: 'Bob Ray', first_name: 'Bob', last_name: 'Ray' })
-  await amo.contacts.update(1, { responsible_user_id: 2, tags: { add: ['new'] } })
-  isDown = true
-  expect(await refusalOf(own.duplicates.undo(receipt))).toMatchObject({ kind: 'unknown_outcome' })
-  isDown = false
-  const told = await own.duplicates.undo(receipt)
-  expect(server.world.contacts.get(1)).toMatchObject({ name: 'Ann Lee', first_name: 'Ann', responsible_user_id: 2 })
-  expect(server.world.contacts.get(1)!._embedded.tags.map((tag) => tag.name)).toEqual(['new'])
+test('undoing is amo’s own and writes nothing; only a 400 says there is nothing to undo', async () => {
+  const { server, own } = await start(SEED)
+  const receipt = await own.duplicates.merge('contacts', [1, 2])
+  const written = writes(server).length
+  await own.duplicates.undo(receipt)
+  expect(writes(server)).toHaveLength(written)
   expect(server.world.contacts.get(2)!.is_deleted).toBeFalse()
-  expect(told.changed.toSorted()).toEqual(['responsible_user_id', 'tags'])
-  const again = await own.duplicates.merge('contacts', [1, 2])
-  server.world.contacts.get(1)!.responsible_user_id = 1
-  expect((await own.duplicates.undo(again)).changed).toEqual(['responsible_user_id'])
+  expect(await refusalOf(own.duplicates.undo(receipt))).toMatchObject({ kind: 'not_found' })
+  expect(await refusalOf(own.duplicates.undo({ hash: 'x' }))).toMatchObject({ kind: 'not_found' })
+  const down = await start(SEED, instead('POST', 'double/unmerge', broken))
+  expect(await refusalOf(down.own.duplicates.undo({ hash: 'x' }))).toMatchObject({ kind: 'unknown_outcome' })
+})
+
+test('of two undoings of one merge at once amo does one and fails the other', async () => {
+  const { own } = await start(SEED)
+  const { hash } = await own.duplicates.merge('contacts', [1, 2])
+  const both = await Promise.allSettled([own.duplicates.undo({ hash: hash! }), own.duplicates.undo({ hash: hash! })])
+  const failed = both.flatMap((one) => (one.status === 'rejected' ? [one.reason as { kind: string }] : []))
+  expect(failed.map((error) => error.kind)).toEqual(['unknown_outcome'])
 })
 
 test('a card with a masked value and a deal among the incoming requests are not merged', async () => {
@@ -187,8 +210,8 @@ test('files past a page are in the receipt', async () => {
   const { server, own } = await start({ ...SEED, drive: { files } })
   const receipt = await own.duplicates.merge('contacts', [1, 2])
   expect(receipt.before[1]!.files).toHaveLength(300)
-  await own.duplicates.undo(receipt)
-  expect(server.world.drive.ties.filter((tie) => tie.entity_id === 2)).toHaveLength(300)
+  /* All of them have followed into the kept card. */
+  expect(server.world.drive.ties.filter((tie) => tie.entity_id === 1)).toHaveLength(300)
 })
 
 test('a merge amo calls failed, and a mail that was never sent, are told as such', async () => {
@@ -535,27 +558,16 @@ async function twoKeys() {
   servers.push(server)
   const own = (scopes: string[]) =>
     createPrivate(clientOf({ fetch: server.fetch, tokens: { get: () => keyOf(scopes) } }))
-  const tied = () => server.world.drive.ties.map((tie) => tie.entity_id)
   const written = () => server.requests.filter((one) => one.path.endsWith('/files') && one.method !== 'GET')
-  return { full: own(['crm', 'files']), held: own(['crm']), tied, written }
+  return { held: own(['crm']), written }
 }
 
-test('a key without the right `files` merges and undoes past them, also when the right comes or goes between', async () => {
+test('a key without the right `files` merges past them', async () => {
   const without = await twoKeys()
   const receipt = await without.held.duplicates.merge('contacts', [1, 2])
   /* `null`: not looked after, which is not «no files». */
-  expect([...receipt.before, receipt.expected].map((card) => card.files)).toEqual([null, null, null])
-  expect(await without.held.duplicates.undo(receipt)).toEqual({ changed: [] })
+  expect(receipt.before.map((card) => card.files)).toEqual([null, null])
   expect(without.written()).toEqual([])
-  /* The right given since: what was not looked after is still left alone. */
-  const given = await twoKeys()
-  await given.full.duplicates.undo(await given.held.duplicates.merge('contacts', [1, 2]))
-  expect(given.written()).toEqual([])
-  /* The right taken since: the rest is put back all the same. */
-  const taken = await twoKeys()
-  const whole = await taken.full.duplicates.merge('contacts', [1, 2])
-  expect(await taken.held.duplicates.undo(whole)).toEqual({ changed: [] })
-  expect(taken.tied()).toEqual([])
 })
 
 test('another refusal of a card’s files stops the merge before it', async () => {
@@ -599,57 +611,15 @@ test('what is read and cannot be written is left out of what is written back', a
   expect(server.world.contacts.get(1)!.custom_fields_values!.map((field) => field.field_id)).toEqual([603, 604])
 })
 
-test('an undoing takes off all that amo’s undoing leaves of the merged card on the kept one', async () => {
-  let server: AmoServer | undefined
-  let isUndoing = false
-  let isLeft = false
-  /* What the merge gave the kept card, and amo's undoing has not taken back. */
-  const leave = (): void => {
-    const { world } = server!
-    const kept = world.contacts.get(1)!
-    addLink(world, { type: 'contacts', id: 1 }, { type: 'leads', id: 11 })
-    kept._embedded.tags.push({ id: 72, name: 'b' })
-    const position = {
-      field_id: 601,
-      field_name: 'Position',
-      field_code: null,
-      field_type: 'text' as const,
-      is_masked: false,
-    }
-    kept.custom_fields_values = [{ ...position, values: [{ value: 'boss' }] }]
-    world.elementLinks.find((tie) => tie.entity_id === 1 && tie.element_id === 710)!.quantity = 5
-    world.elementLinks.push({ entity_type: 'contacts', entity_id: 1, element_id: 711, catalog_id: 700, quantity: 3 })
-    world.drive.ties.push({ entity: 'contacts', entity_id: 1, file_uuid: FILE, id: 999 })
+test('a feed that cannot be read stops a merge before it; after it, undoing looks the merge up later', async () => {
+  const blind = await start(SEED, instead('GET', 'events_timeline', broken))
+  expect((await refusalOf(blind.own.duplicates.merge('contacts', [1, 2]))).kind).toBe('unavailable')
+  expect(saves(blind.server)).toEqual([])
+  let isDown = false
+  const down: Bend = (fetch) => async (url, init) => {
+    isDown ||= url.endsWith('/save')
+    return isDown && url.includes('events_timeline') ? broken() : fetch(url, init)
   }
-  const leaving: Bend = (fetch) => async (url, init) => {
-    isUndoing ||= url.includes('double/unmerge')
-    if (isUndoing && !isLeft && init.method === 'GET' && url.includes('/api/v4/contacts?')) {
-      isLeft = true
-      leave()
-    }
-    return fetch(url, init)
-  }
-  const started = await start(RICH, leaving)
-  server = started.server
-  const receipt = await started.own.duplicates.merge('contacts', [1, 2])
-  expect(await started.own.duplicates.undo(receipt)).toEqual({ changed: [] })
-  const { world } = server
-  const kept = world.contacts.get(1)!
-  expect(kept._embedded.tags).toEqual([])
-  expect(kept.custom_fields_values).toBeNull()
-  expect(world.links.map((link) => [link.entity_id, link.to_entity_id])).toEqual([[11, 2]])
-  const goods = world.elementLinks.map((tie) => [tie.entity_id, tie.element_id, tie.quantity])
-  expect(goods.toSorted(([a], [b]) => a! - b!)).toEqual([
-    [1, 710, 2],
-    [2, 711, 3],
-  ])
-  expect(world.drive.ties.map((tie) => tie.entity_id)).toEqual([2])
-})
-
-test('a merge whose feed cannot be read gives its receipt all the same, and undoing looks the merge up then', async () => {
-  let isDown = true
-  const down: Bend = (fetch) => async (url, init) =>
-    isDown && url.includes('events_timeline') ? broken() : fetch(url, init)
   const { server, own } = await start(SEED, down)
   const receipt = await own.duplicates.merge('contacts', [1, 2])
   expect(receipt.hash).toBeUndefined()

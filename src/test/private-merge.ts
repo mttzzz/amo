@@ -1,6 +1,6 @@
 // Duplicates as amo's page finds, merges and parts them. A merge keeps only what the form holds, and even then drops the
 // reason of loss, the products of the cards that go, the seconds of a moment and chains of lists; its undoing leaves the
-// merged name and options on the card that stayed, and takes the files off every one of them.
+// merged name on the card that stayed, and takes the files off every one of them.
 
 import { randomBytes } from 'node:crypto'
 
@@ -317,7 +317,9 @@ function join(ctx: Ctx, type: EntityType, ids: number[], form: unknown): void {
     lead.status_id = Number(at(form, 'STATUS') ?? lead.status_id)
     lead.pipeline_id = Number(at(form, 'PIPELINE_ID') ?? lead.pipeline_id)
     lead.loss_reason_id = null
-    lead.closed_at = CLOSED_STATUSES.includes(lead.status_id) ? now : null
+    /* A closed stage brings the moment of the card it is taken from. */
+    const closed = cards.find((one) => (one as Lead).status_id === lead.status_id && (one as Lead).closed_at !== null)
+    lead.closed_at = CLOSED_STATUSES.includes(lead.status_id) ? ((closed as Lead | undefined)?.closed_at ?? now) : null
   }
   const values = Object.entries((at(form, 'cfv') ?? {}) as Record<string, unknown>).flatMap(([id, given]) => {
     const field = world.fields[type].find((one) => one.id === Number(id))
@@ -359,6 +361,10 @@ function join(ctx: Ctx, type: EntityType, ids: number[], form: unknown): void {
   const kept = new Set(has.map(keyOf))
   for (const link of before.links) if (!kept.has(keyOf(link))) tellTie(world, 'entity_unlinked', link, now)
   for (const link of has) if (!had.has(keyOf(link))) tellTie(world, 'entity_linked', link, now)
+  /* A buyer's ties go to the card that stays by themselves. */
+  for (const tie of world.customerLinks) {
+    if (tie.to_entity_type === type && ids.includes(tie.to_entity_id)) tie.to_entity_id = survivor
+  }
   for (const gone of cards) {
     if (gone.id === survivor) continue
     gone.is_deleted = true
@@ -391,17 +397,8 @@ function takeApart(ctx: Ctx, before: Before): void {
   for (const saved of before.cards) {
     const now = world[type].get(saved.id)!
     const restored = structuredClone(saved)
-    /* The card that stayed keeps the merged name and the options it was given. */
-    if (saved.id === survivor) {
-      restored.name = now.name
-      for (const field of now.custom_fields_values ?? []) {
-        if (field.field_type !== 'multiselect') continue
-        restored.custom_fields_values = [
-          ...(restored.custom_fields_values ?? []).filter((one) => one.field_id !== field.field_id),
-          field,
-        ]
-      }
-    }
+    /* The card that stayed keeps the merged name; every value of its fields is as before. */
+    if (saved.id === survivor) restored.name = now.name
     world[type].set(saved.id, restored as never)
   }
   world.links = [
@@ -424,12 +421,28 @@ function takeApart(ctx: Ctx, before: Before): void {
 export function unmerge(ctx: Ctx): Reply {
   const before = merges.get(ctx.world)?.get(String(at(ctx.body, 'hash')))
   if (!before || before.undone) return started(ctx, { code: 404 }, 400)
-  before.undone = true
+  /* While one undoing is queued amo takes another: only one of the two jobs does anything. */
   const run = () => {
+    if (before.undone) return { status: 4 as const, total: 0, processed: 0 }
     takeApart(ctx, before)
+    before.undone = true
     return { status: 3 as const, total: 0, processed: 0 }
   }
   return started(ctx, { job: startJob(ctx.world, run) }, 202)
+}
+
+/** The page's ties: unlike the API it takes a product with quantity 0. */
+export function setLinks(ctx: Ctx): Reply {
+  const [link = {}] = Object.values(at(ctx.body, 'request', 'links', 'link') ?? {}) as Record<string, string>[]
+  const [type, id] = [link.from as EntityType, Number(link.from_id)]
+  ctx.world.elementLinks.push({
+    entity_type: type,
+    entity_id: id,
+    element_id: Number(link.to_id),
+    catalog_id: Number(link.to_catalog_id),
+    quantity: Number(link.quantity),
+  })
+  return answer({ response: { links: { link: { links: [link], errors: [] } } } })
 }
 
 /** The feed of a card: here only its creation and the merges into it, one entry for each card that has gone. */

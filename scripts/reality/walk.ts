@@ -217,10 +217,10 @@ async function work(amo: Amo): Promise<Json> {
     if (step.feed === 'events') return ours.has(Reflect.get(item, 'entity_id')) ? String(text) : undefined
     return typeof text === 'string' && text.startsWith('LIB work') ? text : undefined
   }
-  const read = async (cursors: Cursor[]) => {
+  const read = async (cursors: Cursor[], by = walk) => {
     const found = new Map<string, Set<string>>()
     const gone: Gone[] = []
-    for await (const step of walk.run(cursors)) {
+    for await (const step of by.run(cursors)) {
       const feed = step.isFollowUp ? `after events: ${step.feed}` : step.feed
       const seen = found.get(feed) ?? new Set<string>()
       found.set(feed, seen)
@@ -250,18 +250,23 @@ async function work(amo: Amo): Promise<Json> {
   told.load = loaded.result
 
   await Bun.sleep(3000)
-  const tick = now() - 1
+  /* The first pass of a cursor reads a day more, and the day of this account is full of other runs: it is taken before
+     anything changes, in full pages, and the tick after it reads what has been done since. */
+  const ticking = createWalk(amo, { with: { leads: ['contacts'] } })
+  let cursor = ticking.changes('events', { overlap: 0 })
+  for await (const step of ticking.run([cursor])) cursor = step.cursor
+  await Bun.sleep(2000)
   await amo.leads.update(leads[2]?.id ?? 0, { name: 'LIB work changed' })
   await amo.leads.link(leads[3]?.id ?? 0, { contacts: [contacts[6]?.id ?? 0] })
   await createPrivate(amo).remove('leads', [leads[4]?.id ?? 0])
   await createPrivate(amo).duplicates.merge('contacts', [contacts[0]?.id ?? 0, merged])
   await Bun.sleep(3000)
-  const changed = await read([walk.changes('events', { since: tick, overlap: 0 })])
+  const changed = await read([cursor], ticking)
   for (const [feed, labels] of Object.entries(changed.result)) {
     if (feed !== 'events') told[feed] = labels
   }
   /* A step may say it again, as it may give an item again. */
-  const gone = new Set(changed.gone.map(({ feed, id }) => `${feed} ${names.get(id) ?? '<another>'}`))
+  const gone = new Set(changed.gone.filter(({ id }) => names.has(id)).map(({ feed, id }) => `${feed} ${names.get(id)}`))
   told['after events: gone'] = [...gone].toSorted((a, b) => a.localeCompare(b))
 
   for await (const by of walk.byIds(

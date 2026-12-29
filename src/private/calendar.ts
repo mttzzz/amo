@@ -6,6 +6,7 @@ import type { Page } from '../pages.ts'
 import { checked } from '../requests.ts'
 import type { Scalar, Transport } from '../transport.ts'
 import { readPeople } from './account.ts'
+import { cardsById } from './cards.ts'
 import { momentReader } from './moments.ts'
 import { idShape, mapOf, unescaped } from './shapes.ts'
 
@@ -109,6 +110,8 @@ function formOf({ responsible_user_id, task_type_id, statuses, is_completed = fa
   return form
 }
 
+const dealShape = z.looseObject({ id: z.int(), status_id: z.int(), pipeline_id: z.int() })
+
 const among = (asked: number | readonly number[] | undefined, value: number): boolean =>
   asked === undefined || [asked].flat().includes(value)
 
@@ -173,6 +176,18 @@ export function createCalendar(transport: Transport): (options: CalendarOptions)
       month: '2-digit',
       day: '2-digit',
     })
+    /* A task does not tell the stage of its deal: the deals are asked. */
+    const standAsAsked = async (items: readonly CalendarTask[]): Promise<boolean> => {
+      if (options.statuses === undefined) return true
+      const ids = items.map((task) => task.entity!.id)
+      const deals = await cardsById(transport, 'leads', ids, dealShape)
+      return ids.every((dealId) => {
+        const deal = deals.get(dealId)
+        return options.statuses!.some(
+          (one) => one.status_id === deal?.status_id && one.pipeline_id === deal.pipeline_id,
+        )
+      })
+    }
     /* amo passes over what it does not understand and gives other days, or everybody's. */
     const isAsked = (date: string, task: CalendarTask): boolean =>
       dayIn.format(task.complete_till * 1000) === date &&
@@ -206,7 +221,8 @@ export function createCalendar(transport: Transport): (options: CalendarOptions)
       if (items.length === 0 && rejected.length > 0) {
         throw new AmoError('unavailable', { operation: DAY, faults: [{ path: 'response.items', code: 'unreadable' }] })
       }
-      if (!items.every((task) => isAsked(date, task))) {
+      // oxlint-disable-next-line no-await-in-loop -- one day after the other
+      if (!items.every((task) => isAsked(date, task)) || !(await standAsAsked(items))) {
         throw new AmoError('unavailable', { operation: DAY, faults: [{ path: date, code: 'filter_ignored' }] })
       }
       yield { day: date, items, rejected }

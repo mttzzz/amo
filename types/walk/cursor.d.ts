@@ -33,15 +33,12 @@ export type Place = {
   offset: number
   /** The last of them: the next page has to hold one of these or begin before them. */
   seen: (number | string)[]
-  /** Pages in a row that have brought nothing new. */
+  /** The first element of the last page: a list that ignores `page` begins with the same one for ever. */
+  head?: number | string | undefined
+  /** Pages in a row that have brought nothing new and begun alike. */
   stale: number
-  /** Returns to an earlier place, after something has left the list, and where the list stood then. */
-  back?:
-    | {
-        times: number
-        until: number
-      }
-    | undefined
+  /** Returns to an earlier place, after something has left the list, since it was last read further than ever. */
+  backs?: number | undefined
   /** Failures of this very question. */
   tries: number
 }
@@ -50,15 +47,12 @@ export type Window = {
   offset: number
   /** The last of them: the next page has to hold one of these or begin before them. */
   seen: (number | string)[]
-  /** Pages in a row that have brought nothing new. */
+  /** The first element of the last page: a list that ignores `page` begins with the same one for ever. */
+  head?: number | string | undefined
+  /** Pages in a row that have brought nothing new and begun alike. */
   stale: number
-  /** Returns to an earlier place, after something has left the list, and where the list stood then. */
-  back?:
-    | {
-        times: number
-        until: number
-      }
-    | undefined
+  /** Returns to an earlier place, after something has left the list, since it was last read further than ever. */
+  backs?: number | undefined
   /** Failures of this very question. */
   tries: number
   /** The seconds it takes, both ends included. */
@@ -84,19 +78,31 @@ export type Window = {
         isEnd: boolean
       }
     | undefined
+  /** How often the page has been halved: a heavy one has not answered and no narrower range is left to ask. */
+  halved?: number | undefined
+}
+export type Ask = {
+  feed: Followed
+  /** Cards or tasks to ask by name; with `card`, the cards whose tasks or notes are to be read anew. */
+  ids: number[]
+  card?: CardType | undefined
+  /** Asked once by name and not given: asked once more before they are told gone. */
+  isAgain?: true | undefined
+  /** With `card`: where the reading of their list stands. */
+  place?: Place | undefined
+  /** It has gone without an answer: it is asked after the rest, and half as much at a time. */
+  isSlow?: true | undefined
+  /** With one card left: how often the page has been halved. */
+  halved?: number | undefined
+  /** With nothing left to halve: how often in a row it has gone without an answer. */
+  fails?: number | undefined
 }
 export type Todo = {
-  /** By feed: ids to be asked by name. */
-  ids: Record<string, number[]>
-  /** By feed: asked once and not given, asked once more before they are told gone. */
-  again: Record<string, number[]>
-  /** Cards whose tasks or notes are to be read anew, the first of them page by page. */
-  of: {
-    feed: Followed
-    card: CardType
-    cards: number[]
-    place?: Place | undefined
-  }[]
+  /** The oldest second of the events these came from: `since` is not moved past it. */
+  since: number
+  /** A question has had no answer: the next events are read before another is asked. */
+  isWaiting: boolean
+  asks: Ask[]
 }
 type CursorState = {
   v: 1
@@ -109,24 +115,35 @@ type CursorState = {
   } | null
   /** A load: the newest first. */
   newest: boolean
-  /** Changes: all that was written before this second, by amo's clock, has been read. A load: where it has begun. */
+  /** Changes: nothing written before this second is missing from the copy. A load: where it has begun. */
   since: number
   /** Changes: seconds that each pass reads once more. */
   overlap: number
   /** Seconds a window takes. */
   width: number
   window: Window | null
+  /** A width amo has not answered, and for how many windows it is not tried again. */
+  ceiling?:
+    | {
+        width: number
+        windows: number
+      }
+    | undefined
   /** `note_type` of notes, `type` of events. */
   types?: string[] | undefined
   /** Deals: `[pipeline_id, status_id]` of the incoming requests, asked once a pass. */
   incoming?: [number, number][] | undefined
-  /** Changes: seconds the machine's clock is ahead of amo's, as last heard. */
+  /** Changes: seconds the machine's clock is ahead of amo's, as last heard; absent until amo has been heard. */
   skew?: number | undefined
   /** Changes: amo's clock when the pass under way first heard it. */
   clock?: number | undefined
   /** Events: the copies kept right by them, and what is still to be done for that. */
   follow?: Followed[] | undefined
   todo?: Todo | undefined
+  /** Events: all before this second has been read; `since` stays behind it while something waits. */
+  read?: number | undefined
+  /** Events: the types of notes wanted when the notes of a card are read anew. */
+  noteTypes?: string[] | undefined
 }
 /** The whole state of a walk. Store it as it is; only the library reads it. */
 export type Cursor<F extends Feed = Feed> = Omit<CursorState, 'feed'> & {

@@ -5,7 +5,7 @@ import { readFilters } from './list.ts'
 import { answer, at, phpMap } from './private-reply.ts'
 import { htmlPage, isObject, type Ctx, type Reply } from './reply.ts'
 import type { EntityType, Note, Task, World } from './types.ts'
-import { dropUnsorted, emit, ENTITY_TYPES } from './world.ts'
+import { dropUnsorted, emit, ENTITY_TYPES, type Ref } from './world.ts'
 
 /** The ids of `name[]` in a form or of a list in JSON; a nought names nothing. */
 export function idsIn(value: unknown): string[] {
@@ -29,6 +29,16 @@ const tableOf = (section: EntityType): EntityType[] => (section === 'leads' ? ['
 
 /* The tasks and notes of a card in the bin: amo lists none of them until the card is back. */
 const binned = new WeakMap<World, Map<string, { tasks: Task[]; notes: Note[] }>>()
+
+/* A company into the bin or out of it moves its deals, a contact does not. */
+function touchDeals({ world, now }: Ctx, type: EntityType, company: number): void {
+  if (type !== 'companies') return
+  for (const link of world.links) {
+    if (link.entity_type !== 'leads' || link.to_entity_type !== 'companies' || link.to_entity_id !== company) continue
+    const deal = world.leads.get(link.entity_id)
+    if (deal?.is_deleted === false) deal.updated_at = now
+  }
+}
 
 function takeAway({ world, now }: Ctx, type: EntityType, id: number): void {
   const isOfIt = (one: Task | Note) => one.entity_type === type && one.entity_id === id
@@ -77,6 +87,7 @@ export function deleteCards(ctx: Ctx): Reply {
       Object.assign(card, { is_deleted: true, updated_at: now, updated_by: 0 })
       emit(world, `${ONE[type].toLowerCase()}_deleted`, { type, id: card.id }, now)
       takeAway(ctx, type, card.id)
+      touchDeals(ctx, type, card.id)
       found = true
     }
     if (found) deleted += 1
@@ -100,7 +111,10 @@ export function deleteTasks(ctx: Ctx): Reply {
   let done = false
   for (const id of idsIn(at(ctx.body, 'ID'))) {
     const task = ctx.world.tasks.get(Number(id))
-    if (task && mayDelete(ctx, 'tasks', task.responsible_user_id)) done = ctx.world.tasks.delete(task.id)
+    if (task && mayDelete(ctx, 'tasks', task.responsible_user_id)) {
+      done = ctx.world.tasks.delete(task.id)
+      emit(ctx.world, 'task_deleted', { type: 'tasks', id: task.id }, ctx.now)
+    }
   }
   const message = done ? 'Действие выполнено успешно' : 'Действие не выполнено'
   return answer({ response: [], status: done ? 'success' : 'fail', message })
@@ -117,10 +131,36 @@ export function editOne(ctx: Ctx): Reply {
     // A note of amo's own cannot be deleted.
     if (note.note_type === 'service_message') return answer({ status: 'fail', id }, 400)
     world.notes.delete(id)
+    /* amo tells of the deletion of a common note alone. */
+    if (note.note_type === 'common') {
+      const card = { type: note.entity_type as EntityType, id: note.entity_id }
+      emit(world, 'common_note_deleted', card, ctx.now, { after: [{ note: { id } }] })
+    }
     return answer({ status: 'ok', id })
   }
   if (action !== 'TASK_DELETE') return answer({ status: 'fail' }, 400)
-  return world.tasks.delete(id) ? answer({ status: 'ok', id }) : answer({ status: 'fail', id }, 400)
+  if (!world.tasks.delete(id)) return answer({ status: 'fail', id }, 400)
+  emit(world, 'task_deleted', { type: 'tasks', id }, ctx.now)
+  return answer({ status: 'ok', id })
+}
+
+/* A contact out of the bin is tied to its deals again, and amo says so on both sides. A company is too, but of that
+   no event tells: its deals' `updated_at` does. */
+function tellReturnedTies({ world, now }: Ctx, contact: number): void {
+  for (const link of world.links) {
+    if (link.entity_type !== 'leads' || link.to_entity_type !== 'contacts' || link.to_entity_id !== contact) continue
+    if (world.leads.get(link.entity_id)?.is_deleted !== false) continue
+    const tell = (side: Ref, other: Ref) =>
+      emit(world, 'entity_linked', side, now, {
+        after: [{ link: { entity: { type: ONE[other.type].toLowerCase(), id: other.id } } }],
+      })
+    const ends: [Ref, Ref] = [
+      { type: 'contacts', id: contact },
+      { type: 'leads', id: link.entity_id },
+    ]
+    tell(ends[0], ends[1])
+    tell(ends[1], ends[0])
+  }
 }
 
 /** Out of the bin. Companies come back through `contacts`; an address of their own amo has not. */
@@ -136,6 +176,8 @@ export function restoreCards(ctx: Ctx): Reply {
       Object.assign(card, { is_deleted: false, updated_at: ctx.now })
       emit(ctx.world, `${ONE[type].toLowerCase()}_restored`, { type, id: card.id }, ctx.now)
       bringBack(ctx, type, card.id)
+      if (type === 'contacts') tellReturnedTies(ctx, card.id)
+      touchDeals(ctx, type, card.id)
       found = true
     }
     if (found) count += 1

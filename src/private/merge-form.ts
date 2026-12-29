@@ -114,7 +114,7 @@ export function expectedCard(what: Mergeable, cards: readonly CardSnapshot[], pr
       cards.map((card) => card.leads),
       (id) => id,
     ),
-    main_contact: survivor!.main_contact ?? cards.find((card) => card.main_contact !== undefined)?.main_contact,
+    main_contact: cards.find((card) => card.main_contact !== undefined)?.main_contact,
     customers: united(
       cards.map((card) => card.customers),
       (id) => id,

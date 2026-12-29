@@ -64,13 +64,20 @@ export function createTabs(transport: Transport): Tabs {
   async function unlink(of: TabsOf, tab: string | number): Promise<boolean> {
     const id = checked(SET, idShape, tab)
     const type = CARD_TYPES[of]
+    const isOn = async () => (await list(of)).some((one) => one.id === id)
+    const wasThere = await isOn()
     const answer = await transport.send(SET, { form: { [`request[linked_types][delete][${type}][]`]: id } })
     const refused = readBody(unlinkedShape, SET, answer).response.linked_types.delete.errors[type]
-    if (!refused) return true
-    /* 284, 287: it is not on the card. */
-    if (refused.code === 400) return false
-    const faults = [{ path: 'id', code: `error_${refused.code}` }]
-    throw new AmoError('invalid', { operation: SET, status: answer.status, faults })
+    /* 284, 287 (a 400): it is not on the card. */
+    if (refused && refused.code !== 400) {
+      const faults = [{ path: 'id', code: `error_${refused.code}` }]
+      throw new AmoError('invalid', { operation: SET, status: answer.status, faults })
+    }
+    /* A refusal told in other words must not pass for a removal: the card is asked. */
+    if (await afterWrite(SET, isOn)) {
+      throw new AmoError('unknown_outcome', { operation: SET, faults: [{ path: 'id', code: 'still_there' }] })
+    }
+    return wasThere
   }
 
   return {

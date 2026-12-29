@@ -5,17 +5,18 @@ import { z } from '#zod'
 
 import type { Priority } from '../budget.ts'
 import type { Amo } from '../client.ts'
-import { AmoError, type AmoErrorKind, isAmoError } from '../errors.ts'
+import { AmoError } from '../errors.ts'
 import { rangeQuery } from '../pages.ts'
 import { checked } from '../requests.ts'
 import { type Cursor, type Feed, FOLLOWED, type Followed, OPERATION, readCursor } from './cursor.ts'
 import { familyOf, firstWidth, idsListing, type ItemOf, type WalkWith } from './feeds.ts'
-import { readSheet, type Rejected } from './page.ts'
+import { FOLLOW_UP_TYPES, IDS_AT_ONCE } from './follow.ts'
+import { idsOfKind, readSheet, type Rejected } from './page.ts'
 import { advance, type Context, type Outcome, type Step } from './step.ts'
 
 export type { Cursor, Feed, Followed } from './cursor.ts'
 export type { ItemOf, WalkWith } from './feeds.ts'
-export { FOLLOW_UP_TYPES, type Gone } from './follow.ts'
+export { FOLLOW_UP_TYPES, type Gone, type LetGo } from './follow.ts'
 export type { Rejected } from './page.ts'
 export type { Step } from './step.ts'
 
@@ -56,6 +57,8 @@ export interface ChangesOptions {
    * steps of these feeds: all of them by default, `false` for none.
    */
   follow?: readonly Followed[] | false
+  /** Of `events`: the types of notes kept, for the notes of a card read anew; every type by default. */
+  noteTypes?: readonly string[]
 }
 
 export interface RunOptions {
@@ -76,13 +79,14 @@ export interface Walk {
   load: <F extends Feed>(feed: F, options?: LoadOptions) => Cursor<F>
   /** A cursor over what changes: every run of it reads what is new since the last. */
   changes: <F extends Feed>(feed: F, options?: ChangesOptions) => Cursor<F>
-  /** One step: at most one request. */
+  /** One step: at most one request. What fails of the feed is in the step; what closes the account is thrown. */
   step: <F extends Feed>(cursor: Cursor<F>, options?: { signal?: AbortSignal }) => Promise<Step<F>>
   /**
    * Steps of several cursors until each pass is over, in turns; several of one feed, over different ranges, run side by
    * side too. An item may come twice; none is missed, but for what docs/walk.md tells. A feed that fails by itself gives a
-   * step with its `failure` and leaves the others going. What closes the account (`limited`, `blocked`, `not_paid`,
-   * `unauthorized`, `moved`) and the signal end the run, after what was under way has been given.
+   * step with its `failure` and leaves the others going: a feed whose last step has a `failure` and is not `done` has not
+   * finished. What closes the account (`limited`, `blocked`, `not_paid`, `unauthorized`, `moved`) and the signal end the
+   * run, after what was under way has been given.
    */
   run: <F extends Feed>(cursors: readonly Cursor<F>[], options?: RunOptions) => AsyncGenerator<Steps<F>, void, void>
   /** By ids, a request at a time: what comes, and who is not there. For a reconciliation of what a copy holds. */
@@ -98,10 +102,9 @@ const BEGINNING = 1_230_768_000
 const OVERLAP = 600
 /* Ids to a request: 250, but of incoming requests and events they are long words, and an address has its limit. */
 const LONG_IDS_AT_ONCE: Partial<Record<Feed, number>> = { unsorted: 50, events: 100 }
-/* Questions in a row that amo has left without an answer before a feed is given up. */
+/* Questions in a row that amo has left without an answer before a feed is given up for this run. */
 const MOST_FAILURES = 8
 const MIN_PAGE = 5
-const OF_ACCOUNT: ReadonlySet<AmoErrorKind> = new Set(['unauthorized', 'moved', 'blocked', 'not_paid', 'limited'])
 
 const typesShape = z.array(z.string().min(1)).min(1).readonly().optional()
 const followShape = z.array(z.enum(FOLLOWED)).readonly()
@@ -117,7 +120,7 @@ function whole(path: string, value: number, least: number, most = Number.MAX_SAF
 function begin<F extends Feed>(
   feed: F,
   types: readonly string[] | undefined,
-  rest: Pick<Cursor<F>, 'mode' | 'left' | 'newest' | 'since' | 'overlap' | 'follow'>,
+  rest: Pick<Cursor<F>, 'mode' | 'left' | 'newest' | 'since' | 'overlap' | 'follow' | 'noteTypes'>,
 ): Cursor<F> {
   const wanted = checked(OPERATION, typesShape, types)
   if (wanted && feed !== 'events' && !feed.startsWith('notes:')) refuse('types', 'not_of_feed')
@@ -156,7 +159,7 @@ export function createWalk(amo: Amo, options: WalkOptions = {}): Walk {
     type Answer = { lane: Lane; step: Outcome } | { lane: Lane; error: unknown }
     const waiting: Lane[] = cursors
       .map((cursor, index) => ({ cursor: readCursor<Feed>(cursor, `cursors.${index}`), index, fails: 0 }))
-      .filter(({ cursor }) => cursor.mode === 'changes' || cursor.left !== null || cursor.todo !== undefined)
+      .filter(({ cursor }) => cursor.mode === 'changes' || cursor.left !== null)
     const asked = new Map<Lane, Promise<Answer>>()
     let halt: { error: unknown } | undefined
     try {
@@ -177,25 +180,19 @@ export function createWalk(amo: Amo, options: WalkOptions = {}): Walk {
         // oxlint-disable-next-line no-await-in-loop -- whichever answers first is given first
         const answer = await Promise.race(asked.values())
         asked.delete(answer.lane)
-        const { index, cursor } = answer.lane
+        /* Thrown: what closes the account, the signal, what is no word of amo at all. */
         if ('error' in answer) {
-          const { error } = answer
-          /* What closes the account, and what is no word of amo at all, ends the run; the rest is this feed's own. */
-          if (!isAmoError(error) || OF_ACCOUNT.has(error.kind)) halt ??= { error }
-          else {
-            const nothing = { items: [], rejected: [], gone: [] }
-            const failed: Outcome = { feed: cursor.feed, ...nothing, cursor, done: false, failure: error }
-            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see below
-            yield { ...failed, index } as unknown as Steps<F>
-          }
+          halt ??= { error: answer.error }
           continue
         }
-        const { step } = answer
-        const fails = step.failure ? answer.lane.fails + 1 : 0
+        const { index } = answer.lane
+        const { isGivenUp, ...step } = answer.step
+        /* A question let go is progress: the next is another. */
+        const fails = step.failure && step.letGo.length === 0 ? answer.lane.fails + 1 : 0
         /* The items of a step are of the feed of that step: TypeScript cannot say so of a generic feed. */
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see above
         yield { ...step, index } as unknown as Steps<F>
-        if (!step.done && fails < MOST_FAILURES) waiting.push({ cursor: step.cursor, index, fails })
+        if (!step.done && !isGivenUp && fails < MOST_FAILURES) waiting.push({ cursor: step.cursor, index, fails })
       }
     } finally {
       stop.abort()
@@ -217,21 +214,22 @@ export function createWalk(amo: Amo, options: WalkOptions = {}): Walk {
         : typeof one !== 'number' || !Number.isSafeInteger(one) || one < 1,
     )
     if (wrong !== -1) refuse(`ids.${wrong}`, 'wrong_kind')
-    const atOnce = LONG_IDS_AT_ONCE[feed] ?? 250
+    const atOnce = LONG_IDS_AT_ONCE[feed] ?? IDS_AT_ONCE
 
     async function ask(chunk: (number | string)[], found: Found<F>): Promise<(number | string)[]> {
       const listing = idsListing(feed, chunk, withs)
       const sheet = await readSheet(transport, listing, atOnce, 1)
-      const asked = new Set(chunk)
+      const given = new Set<unknown>(idsOfKind(sheet.ids, isByText ? 'string' : 'number'))
+      const asked = new Set<unknown>(chunk)
       /* One that was not asked for, and amo has not looked at the ids: whoever is not on the page would pass for gone. */
-      if (sheet.ids.some((one) => one !== undefined && !asked.has(one))) {
+      if ([...given].some((one) => one !== undefined && !asked.has(one))) {
         const faults = [{ path: `_embedded.${listing.key}`, code: 'filter_ignored' }]
         throw new AmoError('unavailable', { operation: listing.operation, faults })
       }
-      const given = new Set(sheet.ids)
       found.items.push(...sheet.items)
       found.rejected.push(...sheet.rejected)
-      return chunk.filter((one) => !given.has(one))
+      /* One without a readable id may be any of those that did not come: nobody of such a page is told missing. */
+      return given.has(undefined) ? [] : chunk.filter((one) => !given.has(one))
     }
 
     for (let from = 0; from < wanted.length; from += atOnce) {
@@ -261,16 +259,23 @@ export function createWalk(amo: Amo, options: WalkOptions = {}): Walk {
       const since = Math.min(until, present)
       return begin(feed, types, { mode: 'load', left, newest: newest ?? true, since, overlap: 0 })
     },
-    changes(feed, { since = now(), overlap = OVERLAP, types, follow } = {}) {
+    changes(feed, { since = now(), overlap = OVERLAP, types, follow, noteTypes } = {}) {
       rangeQuery(OPERATION, 'updated_at', { from: since })
       whole('overlap', overlap, 0)
       if (follow !== undefined && feed !== 'events') refuse('follow', 'not_of_feed')
+      if (noteTypes !== undefined && feed !== 'events') refuse('noteTypes', 'not_of_feed')
       const feeds = feed === 'events' && follow !== false ? checked(OPERATION, followShape, follow ?? FOLLOWED) : []
+      /* Following events of some types only would follow nothing else, and say nothing of it. */
+      if (feeds.length > 0 && types && !FOLLOW_UP_TYPES.every((type) => types.includes(type))) {
+        refuse('types', 'without_follow_up_types')
+      }
+      const notes = checked(OPERATION, typesShape, noteTypes)
       const rest = { mode: 'changes' as const, left: null, newest: false, since, overlap }
-      return begin(feed, types, { ...rest, ...(feeds.length > 0 && { follow: [...feeds] }) })
+      const followed = { ...(feeds.length > 0 && { follow: [...feeds] }), ...(notes && { noteTypes: [...notes] }) }
+      return begin(feed, types, { ...rest, ...followed })
     },
     async step<F extends Feed>(cursor: Cursor<F>, { signal }: { signal?: AbortSignal } = {}) {
-      const step = await advance(context(signal, 1), cursor)
+      const { isGivenUp: _, ...step } = await advance(context(signal, 1), cursor)
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as in `run`
       return step as unknown as Step<F>
     },

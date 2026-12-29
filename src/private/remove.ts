@@ -1,7 +1,7 @@
 import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
-import { isAmoError } from '../errors.ts'
+import { AmoError, isAmoError } from '../errors.ts'
 import { everyOf } from '../pages.ts'
 import { afterWrite, checkId } from '../requests.ts'
 import { softObject } from '../shapes/soft.ts'
@@ -82,6 +82,12 @@ export function createRemove(transport: Transport): (what: Removable, ids: reado
       body: { ...told, deleted: told?.[section] },
     })
     const gone = readBody(mapOf(z.unknown()), operation, { ...answer, body: deleted })
+    /* An answer that says nothing of an id says nothing: neither that it is gone nor that it is kept. */
+    const unnamed = ids.filter((id) => !(id in gone) && !(id in errors))
+    if (unnamed.length > 0) {
+      const faults = unnamed.map((id) => ({ path: String(id), code: 'not_told' }))
+      throw new AmoError('unknown_outcome', { operation, status: answer.status, faults })
+    }
     return ids.filter((id) => !(id in gone) && String(errors[id]?.code) !== '404')
   }
 

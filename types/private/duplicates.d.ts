@@ -7,22 +7,19 @@ export interface DuplicateGroup {
   total: number
   contacts: number[]
 }
-/** What a merge has done, and what undoing it needs. Plain JSON. */
+/** A merge and the cards as they were before it. Plain JSON: store it, and whoever wants a value back has it. */
 export interface MergeReceipt {
   what: Mergeable
   /** The card that is left. */
   id: number
-  /** Those that have gone into it. Their tasks are now its tasks under **new ids**, their notes are its notes. */
+  /** Those that have gone into it. Their tasks and notes are now its own, under **new ids**. */
   merged: number[]
-  /** amo's mark of this merge; absent when the feed could not be read, `undo` looks it up then. */
+  /** amo's mark of this merge. A receipt given before the merge has none yet: `undo` finds it. */
   hash?: string | undefined
   /** The cards as they were. */
   before: CardSnapshot[]
-  /** What the kept card holds after the merge: `undo` tells later writes by it. */
-  expected: CardSnapshot
-  /** Put here by `undo`: what the kept card held when it was first asked to undo, before amo wrote over it. One that
-   *  has failed is called again with **this** receipt, or those writes are not known any more. */
-  had?: CardSnapshot
+  /** Marks of merges that stood in the feed before this one: they are not this one's. */
+  earlier: string[]
 }
 export interface PastMerge {
   hash: string
@@ -32,9 +29,9 @@ export interface PastMerge {
 }
 export interface MergeOptions extends WaitOptions {
   prefer?: MergePrefer
-  /** Called and awaited as soon as amo has merged, **before** what it has lost is written back: store the receipt here.
-   *  An error after this loses nothing: `undo` with the receipt brings the cards back. */
-  onMerged?: (receipt: MergeReceipt) => void | Promise<void>
+  /** Called and awaited **before** amo is asked to merge: store the receipt here. Whatever is lost afterwards, an answer
+   *  or the process, `undo` takes it and the cards' values stand in it. An error here and nothing is merged. */
+  onReceipt?: (receipt: MergeReceipt) => void | Promise<void>
 }
 export interface Duplicates {
   /** Contacts amo takes for one person by phone or mail. `null`: none. It does not know `80…` and `+375…` as one. */
@@ -44,13 +41,17 @@ export interface Duplicates {
   /**
    * Merges the others into the first. **Nothing is lost by default**: values the first card lacks are taken from the
    * others, tags, contacts, several options, phones, products and files are united, and whatever amo's merge drops all
-   * the same is written back. Of two values of one thing the first card's stands; `prefer` says otherwise. Resolves when
-   * it is done and read back. **Refused beforehand**: a card with a masked value, a deal among the incoming requests.
+   * the same is written back, only where the kept card lacks it: a value set meanwhile stays. Of two values of one thing
+   * the first card's stands; `prefer` says otherwise. Resolves when it is done and read back. One merge at a time goes
+   * into a card within a client. **Refused beforehand**: a card with a masked value, a deal among the incoming requests.
    */
   merge: (what: Mergeable, ids: readonly number[], options?: MergeOptions) => Promise<MergeReceipt>
-  /** With the receipt the cards come back as they were, but for what has been written to the kept card since the merge:
-   *  that stays, and `changed` names it. One that has failed in the middle is called again. With the hash alone only
-   *  amo's own undoing is done: the kept card keeps the name and the options it was given, and files fall off both. */
+  /**
+   * **amo's own undoing and nothing of ours after it**: the merged cards come back with their tasks and notes, the kept
+   * card keeps the merged name, and files fall off both; what was, stands in the receipt's `before`. Not over in time, or
+   * failed (another undoing of the same merge was running): `unknown_outcome`; a merge amo does not know or has undone:
+   * `not_found`. Several merges into one card are undone the latest first.
+   */
   undo: (
     merge:
       | MergeReceipt
@@ -58,9 +59,7 @@ export interface Duplicates {
           hash: string
         },
     options?: WaitOptions,
-  ) => Promise<{
-    changed: string[]
-  }>
+  ) => Promise<void>
   /** The merges written in the feed of the card, the latest first. */
   history: (what: Mergeable, id: number) => Promise<PastMerge[]>
 }

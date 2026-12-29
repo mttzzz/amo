@@ -151,6 +151,7 @@ export function createOldLists(transport: Transport): OldLists {
     const seen = new Set<number>()
     let offset = 0
     let first: number | undefined
+    let firstAt = 0
     for (;;) {
       const named = from === undefined ? undefined : from - (LATER_THAN.has(what) ? 1 : 0)
       const headers = named === undefined ? undefined : { 'if-modified-since': new Date(named * 1000).toUTCString() }
@@ -180,8 +181,10 @@ export function createOldLists(transport: Transport): OldLists {
         continue
       }
       const fresh = rows.filter(({ at }) => !isSeen(at))
-      const isSame = rows[0]!.at.id === first
+      /* The same first row further on: a server that passes over `offset`. */
+      const isSame = offset > firstAt && rows[0]!.at.id === first
       first = rows[0]!.at.id
+      firstAt = offset
       if (fresh.length === 0) {
         if (elements.length < PAGE) return
         if (isSame) throw failed('same_page')

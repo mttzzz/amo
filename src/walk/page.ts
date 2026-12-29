@@ -66,6 +66,10 @@ export async function readSheet<T>(
   return { items, rejected, ids, count: elements.length, hasNext }
 }
 
+/** The ids of a kind: one of another is no id at all. */
+export const idsOfKind = (ids: Sheet<unknown>['ids'], kind: 'number' | 'string'): Sheet<unknown>['ids'] =>
+  ids.map((one) => (typeof one === kind ? one : undefined))
+
 /* amo gives no more to a page. */
 const MOST = 250
 

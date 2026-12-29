@@ -1,5 +1,5 @@
 import { createFiles } from '../../src/files/index.ts'
-import type { Job } from '../../src/private/index.ts'
+import type { Job, MergeReceipt } from '../../src/private/index.ts'
 import { NOBODY, type Stand } from './private-stand.ts'
 import { type Json, refusal } from './side.ts'
 
@@ -160,7 +160,17 @@ export async function duplicates(stand: Stand): Promise<Json> {
     'one before': await contactNow(stand, one),
     'two before': await contactNow(stand, two),
   }
-  const receipt = await own.duplicates.merge('contacts', [one, two])
+  let early: MergeReceipt | undefined
+  const receipt = await own.duplicates.merge('contacts', [one, two], {
+    onReceipt: (given) => {
+      early = given
+    },
+  })
+  told['the receipt given first'] = early && [
+    label.all(early.merged),
+    early.hash === undefined,
+    early.before.map((card) => card.name),
+  ]
   told.merged = await contactNow(stand, one)
   told['the other after the merge'] = await contactNow(stand, two)
   told.history = (await own.duplicates.history('contacts', one)).map((past) => label.all(past.merged))
@@ -257,11 +267,22 @@ export async function jobs(stand: Stand): Promise<Json> {
       }),
     ),
     'a cleared deal': await seen(a),
-    'tags of nobody': await run(await own.jobs.tags('leads', [NOBODY], { add: ['LIB job'] })),
+    /* For a card that is not there amo gives a reason at one time and none at another. */
+    'tags of nobody': { ...(await run(await own.jobs.tags('leads', [NOBODY], { add: ['LIB job'] }))), errors: null },
     'a stage of nobody': await refusal(
       own.jobs.stage([NOBODY], { pipeline_id: pipeline, status_id: second }).then((job) => job!.wait()),
     ),
+    'a tag that is nothing': await refusal(own.jobs.tags('leads', [a], { add: ['\u{1F600}'] })),
   }
+  /* A field removed since the client has read it: amo's job would pass over it and call itself done. */
+  const { id: passing } = await amo.fields('leads').create({ type: 'text', name: 'LIB job gone' })
+  await amo.directory.fields('leads')
+  await amo.transport.send('DELETE /api/v4/leads/custom_fields/{id}', { path: { id: passing } })
+  /* The number of the field is each account's own. */
+  told['a removed field'] = String(await refusal(own.jobs.fields('leads', [a], { [passing]: 'x' }))).replaceAll(
+    String(passing),
+    '<gone>',
+  )
   const filter = { statuses: [{ pipeline_id: pipeline, status_id: second }] }
   told['counted by a filter'] = await own.jobs.count(filter)
   const byFilter = await own.jobs.tags('leads', { filter }, { add: ['LIB filtered'] })

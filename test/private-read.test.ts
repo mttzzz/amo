@@ -58,12 +58,13 @@ test('a row changed while the list is walked comes again at the end, none is los
   expect(ids.at(-1)).toBe(10)
 })
 
-test('a row that leaves the second between two pages takes no other with it', async () => {
+test('rows that leave the second between two pages take no other with them', async () => {
   const { server, own } = await start(leads(700, () => T))
   const ids: number[] = []
   for await (const { items } of own.old.pages('leads')) {
     ids.push(...items.map((item) => item.id))
-    server.world.leads.get(1)!.updated_at = T + 1
+    /* More of them than a page starts behind what was taken. */
+    for (let id = 1; id <= 100; id += 1) server.world.leads.get(id)!.updated_at = T + 1
   }
   expect(new Set(ids).size).toBe(700)
 })
@@ -223,6 +224,13 @@ test('the letters of a thread come whole; closed, gone and empty are told apart'
 test('a mail host that passes over `page` is a failure, not half a thread', async () => {
   const { own } = await start({ mail: { 1: letters(150) } }, without('page'))
   expect(await refusalOf(own.mail.thread(1))).toMatchObject({ faults: [{ code: 'same_page' }] })
+  /* Nor a page without letters where the thread has some. */
+  const hollow = await start(
+    { mail: { 1: letters(150) } },
+    (fetch) => async (url, init) =>
+      url.includes('/threads/') ? Response.json({ items: [], total: 3 }) : fetch(url, init),
+  )
+  expect(await refusalOf(hollow.own.mail.thread(1))).toMatchObject({ faults: [{ code: 'incomplete' }] })
 })
 
 const PHOTO = '/v3/users/00000000-0000-4000-8000-00000000a001/avatar/'
