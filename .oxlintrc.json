@@ -1,0 +1,10 @@
+{
+  "extends": ["./oxlint.base.json"],
+  "options": { "reportUnusedDisableDirectives": "error" },
+  "env": { "node": true, "es2025": true },
+  "rules": {
+    /* amo's own names. */
+    "no-underscore-dangle": ["error", { "allow": ["_embedded", "_links"] }]
+  },
+  "ignorePatterns": ["node_modules", ".tmp", ".lane", "**/*.md"]
+}

@@ -14,7 +14,8 @@ Code, comments, tests, fixtures, documents, `CHANGELOG.md` and commit messages s
 - `zod` is the only dependency. A second one is a question to the owner.
 - **Generated files are never edited**: a correction stands in its own file with the reason, a case in `/test` and a line in `docs/facts.md` (what amo really does, how it was seen, the month).
 - No repeated attempt, timeout or catch «for safety»: each has its case in `/test`.
-- Less code is better. A method nobody calls is not written; the table of unsupported official methods is the list of what is missing.
+- **It covers amo whole**: every method of the official reference, Kommo's and the Russian one, every private method one of the projects uses, and everything amo has ever answered otherwise than documented. A method is covered when it has a name, checked shapes, its place in the test server, a question in `scripts/reality` and a line in `docs/`. What cannot be tried on a real account says so in its comment.
+- Where amo has two ways to one thing, both are measured and the quick one is taken, or both are offered with what they differ in.
 
 ## Checks
 

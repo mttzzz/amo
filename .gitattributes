@@ -1,0 +1,12 @@
+# A project installs the package as a GitHub archive: it has no use for our tests and settings.
+/.github export-ignore
+/AGENTS.md export-ignore
+/scripts export-ignore
+/test export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/.oxfmtrc.json export-ignore
+/.oxlintrc.json export-ignore
+/oxlint.base.json export-ignore
+/bun.lock export-ignore
+/tsconfig.json export-ignore
