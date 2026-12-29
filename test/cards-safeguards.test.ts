@@ -634,19 +634,21 @@ test('a call amo holds is found by its phone and second, not by the second alone
   ])
 })
 
-test('a request amo holds that cannot be read is not looked for any further', async () => {
-  const sent: string[] = []
-  const amo = clientOf({
-    fetch: async (url, { method = '' }) => {
-      sent.push(method)
+test('a request amo holds is found behind one that cannot be read, and an unreadable one is not known to have arrived', async () => {
+  const requests =
+    (isOurs: boolean) =>
+    async (url: string, { method = '' }: RequestInit) => {
       if (method === 'POST') return json({ title: 'Bad Request', status: 400, detail: 'Duplicated data' }, 400)
-      const uid = new URL(url).searchParams.get('page') ?? '1'
-      const stranger = { uid, category: 'forms', pipeline_id: 1, created_at: AT + 1, _embedded: {} }
-      return json({ _embedded: { unsorted: [stranger, { uid: 0 }] }, _links: { next: {} } })
-    },
-  })
-  expect((await refusalOf(amo.unsorted.addForm(form('request-1')))).kind).toBe('unknown_outcome')
-  expect(sent).toEqual(['POST', 'GET'])
+      const one = { category: 'forms', pipeline_id: 1, _embedded: {} }
+      const strangers = [{ ...one, uid: 'other', created_at: AT + 1 }, { uid: 0 }]
+      const ours = { ...one, uid: 'ours', source_uid: isOurs ? 'request-1' : 'x', created_at: AT - 1 }
+      const isFirst = new URL(url).searchParams.get('page') === '1'
+      return json({ _embedded: { unsorted: isFirst ? strangers : [ours] }, ...(isFirst && { _links: { next: {} } }) })
+    }
+  const found = await clientOf({ fetch: requests(true) }).unsorted.addForm(form('request-1'))
+  expect(found).toMatchObject({ uid: 'ours', isNew: false })
+  const lost = clientOf({ fetch: requests(false) }).unsorted.addForm(form('request-1'))
+  expect((await refusalOf(lost)).kind).toBe('unknown_outcome')
 })
 
 test('a request is known by a mark of 200 characters at most, a list keeps to its category', async () => {

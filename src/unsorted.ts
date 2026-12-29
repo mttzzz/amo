@@ -154,10 +154,10 @@ export function createUnsorted(transport: Transport, directory: FieldEncoder): U
 
   /** What amo holds already, looked for among the requests not older than `since`. */
   async function find(operation: string, category: 'forms' | 'sip', since: number, isIt: (one: Incoming) => boolean) {
-    for await (const { items, rejected } of pages({ category: [category] })) {
+    for await (const { items } of pages({ category: [category] })) {
       const found = items.find(isIt)
       if (found) return known(found)
-      if (rejected.length > 0 || items.some(({ created_at }) => created_at < since)) break
+      if (items.some(({ created_at }) => created_at < since)) break
     }
     /* Taken by somebody between the two questions, or not to be read. It is there: «unavailable» would have it sent again,
        and a request that somebody has accepted is no duplicate to amo any more. */

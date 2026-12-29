@@ -78,10 +78,10 @@ function faultsOf(body: z.infer<typeof problem>): Fault[] {
   )
 }
 
-/* What is written to does not exist. By its code: the owner of a note (226) or of a call (263), a purchase (404); by its
+/* What is written to does not exist. By its code: the owner of a call (263), a purchase; by its
    text: a note (225), the owner of a task (237), the task itself, a customer of a purchase (282), the list of an element (288, 298), a customer by name,
    the contact or company of an incoming request. */
-const NO_SUCH_THING = /"code":226\b|"status":263\b|"message":"Error 282\."/u
+const NO_SUCH_THING = /"status":263\b|"message":"Error 282\."/u
 const NO_SUCH_TEXT =
   /^Код ошибки (?:225|237)\b|^Error (?:282|288|298)\b|^(?:Customer|Entity) not found$|^Can not found linked entities by id$/u
 /* The plan is exceeded: a PATCH of a deal, a new deal, a new contact. */

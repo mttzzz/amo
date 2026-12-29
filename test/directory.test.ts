@@ -3,7 +3,7 @@ import { getEventListeners } from 'node:events'
 
 import { type AmoOptions, type Cached, createAmo, createBudget, createMemoryCache } from '../src/index.ts'
 import { type AmoServer, startAmo } from '../src/test/index.ts'
-import { clientOf, json, pass } from './support.ts'
+import { clientOf, flush, json, pass } from './support.ts'
 
 /* FIELDS, STAGES AND PEOPLE: asked when needed, remembered for minutes, asked again for what is missing. */
 
@@ -61,10 +61,18 @@ test('twenty visitors, each with a deadline of his own, ask once; one who leaves
 })
 
 test('whoever has no time left hears his own reason and asks nothing', async () => {
-  const { amo, server } = await start()
+  let sent = 0
+  const amo = clientOf({
+    fetch: async () => {
+      sent += 1
+      return json({})
+    },
+  })
   const late = amo.with({ signal: AbortSignal.abort(new Error('late')) })
   await expect(late.directory.fields('leads')).rejects.toThrow('late')
-  expect(server.requests).toEqual([])
+  /* A question under way leaves some turns later. */
+  await flush()
+  expect(sent).toBe(0)
 })
 
 test('a field and an option made a minute ago are found, a dead one does not ask amo every time', async () => {

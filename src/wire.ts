@@ -202,7 +202,7 @@ export async function exchange(
   if (status === 429) throw failed('limited', { retryAfterMs: RETRY_AFTER_MS })
   if (status === 401 && hasNoAccount && !isKeyless)
     throw failed('moved', { movedTo: await presentOrigin(options, { key, origin }) })
-  if (status === 401 && scope !== undefined && !isKeyless) {
+  if (status === 401 && scope !== undefined) {
     const scopes = keyScopes(key)
     if (scopes && !scopes.includes(scope)) throw failed('forbidden', { scopes })
   }
