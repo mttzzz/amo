@@ -1,0 +1,28 @@
+# @mttzzz/amo: rules for agents
+
+What the library is and why: `docs/design.md`. This file is about how it is changed. Rules common to all projects are in the shared file every agent reads.
+
+## The repository is meant to be public
+
+Code, comments, tests, fixtures, documents, `CHANGELOG.md` and commit messages say nothing about who uses the library: no names of projects, people or clients, no subdomains, account numbers, field ids, phones, addresses, no numbers of their issues, no incident dates. In examples: `example`, `375290000001`. What was written into the history of a public repository cannot be taken back, so this holds from the first commit, before the repository is opened. Working notes with names live in `.tmp/` (ignored by git).
+
+## Code
+
+- **The library knows amo and nothing else.** A wish of one project (a table, a cache in Redis, a proxy, a language) is an interface it fills in, never an option here.
+- **Sources ship without a build**, like `@mttzzz/nuxt-stack`: relative imports carry `.ts`, only erasable syntax (no `enum`, no `namespace`), `strict` and `noUncheckedIndexedAccess`. It runs in Bun and in Node.
+- **An entry imports only its own part.** Who takes `/webhooks` does not load the client; who takes types loads nothing.
+- `zod` is the only dependency. A second one is a question to the owner.
+- **Generated files are never edited**: a correction stands in its own file with the reason, a case in `/test` and a line in `docs/facts.md` (what amo really does, how it was seen, the month).
+- No repeated attempt, timeout or catch «for safety»: each has its case in `/test`.
+- Less code is better. A method nobody calls is not written; the table of unsupported official methods is the list of what is missing.
+
+## Checks
+
+- `bun run fmt:check`, `lint`, `typecheck`, `bun test`, the same meaning as in every project: rules and versions as in `@mttzzz/nuxt-stack`, `docs/checks.md`.
+- **A safeguard is proven by breaking it:** take it out and see the test go red.
+- **Tests talk only to `/test`.** The real amo is asked by one script, only in a technical account, and never writes anywhere else.
+- Before the first users: the same scenarios run in Bun and in Node.
+
+## Release
+
+A tag `vX.Y.Z` with its section in `CHANGELOG.md`; projects take `github:mttzzz/amo#vX.Y.Z`. A push needs the owner's word. When the second project has joined, the version robot of the shared stack raises it.
