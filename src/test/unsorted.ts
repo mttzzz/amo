@@ -218,7 +218,11 @@ function handled(ctx: Ctx, record: Unsorted) {
     pipeline_id: record.pipeline_id,
     category: record.category,
     created_at: record.created_at,
-    _embedded: { leads: record._embedded.leads, contacts, companies: record._embedded.companies },
+    _embedded: {
+      leads: record._embedded.leads,
+      contacts,
+      companies: record._embedded.companies.map(({ id }) => ({ id, is_deleted: false })),
+    },
   })
 }
 
