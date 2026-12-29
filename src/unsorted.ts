@@ -1,22 +1,21 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from './answers.ts'
 import type { FieldEncoder } from './directory.ts'
 import { AmoError, isAmoError } from './errors.ts'
 import type { WriteOptions } from './fields.ts'
 import {
-  companyInput,
   type CompanyInput,
-  contactInput,
   type ContactInput,
   Draft,
+  type Existing,
   leadInput,
   type LeadInput,
   seconds,
 } from './inputs.ts'
 import { type Page, pagesOf } from './pages.ts'
 import { afterWrite, checked } from './requests.ts'
-import { type Incoming, incomingShape } from './shapes.ts'
+import { type Incoming, incomingShape } from './shapes/incoming.ts'
 import type { Transport } from './transport.ts'
 
 /* INCOMING REQUESTS («Неразобранное»): a deal nobody has taken yet, with its contact and company. */
@@ -75,8 +74,10 @@ const callShape = z.strictObject({
 export interface IncomingCards {
   /** Its stage is that of the incoming requests of `pipeline_id`, so it names neither. */
   lead?: Omit<LeadInput, 'pipeline_id' | 'status_id'>
-  contact?: ContactInput
-  company?: CompanyInput
+  /** `{ id }`: one that is there already, so that a client who comes again gets no second card. It stays as it is. One
+   *  that is not there refuses the request (`not_found`). */
+  contact?: ContactInput | Existing
+  company?: CompanyInput | Existing
 }
 /* amo drops a pipeline or a stage named inside the deal, and the request lands in the main pipeline. */
 const dealShape = leadInput.omit({ pipeline_id: true, status_id: true })
@@ -172,12 +173,10 @@ export function createUnsorted(transport: Transport, directory: FieldEncoder): U
     const draft = new Draft(operation, options)
     const request = draft.read(shape, input)
     const deal = draft.read(dealShape, lead ?? {}, 'lead.')
-    const person = contact && draft.read(contactInput, contact, 'contact.')
-    const firm = company && draft.read(companyInput, company, 'company.')
     const [leads, contacts, companies] = await Promise.all([
       draft.entity(directory, 'leads', deal, 'lead.'),
-      person && draft.entity(directory, 'contacts', person, 'contact.'),
-      firm && draft.entity(directory, 'companies', firm, 'company.'),
+      contact && draft.tied(directory, 'contacts', contact, 'contact.'),
+      company && draft.tied(directory, 'companies', company, 'company.'),
     ])
     draft.finish()
     return {

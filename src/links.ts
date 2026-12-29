@@ -1,10 +1,12 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readAll, readBody, readList } from './answers.ts'
-import { AmoError, isAmoError } from './errors.ts'
+import { mapByIds } from './by-ids.ts'
+import { AmoError, type Fault, isAmoError } from './errors.ts'
 import { Draft } from './inputs.ts'
-import { everyOf } from './pages.ts'
+import { everyOf, pagesOf } from './pages.ts'
 import { checked, checkId, placed } from './requests.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import type { Answer, Transport } from './transport.ts'
 
 /* TIES BETWEEN CARDS: deals, contacts, companies, buyers, elements of lists. What amo does with a request it dislikes differs
@@ -13,7 +15,7 @@ import type { Answer, Transport } from './transport.ts'
 export type LinkOwner = 'leads' | 'contacts' | 'companies' | 'customers'
 export type LinkedType = LinkOwner | 'catalog_elements'
 
-const metadataShape = z.looseObject({
+const metadataShape = softObject({
   /** Of a contact of a deal or company. */
   main_contact: z.boolean().optional(),
   /** Of an element of a list: how many, a fraction is kept. */
@@ -21,11 +23,11 @@ const metadataShape = z.looseObject({
   catalog_id: z.int().optional(),
   /** The price field of the list chosen for this card. */
   price_id: z.int().nullish(),
-  updated_by: z.int().optional(),
+  updated_by: extra(z.int()),
 })
 export type LinkMetadata = z.infer<typeof metadataShape>
 
-const linkShape = z.looseObject({
+const linkShape = softObject({
   to_entity_id: z.int(),
   to_entity_type: z.string(),
   metadata: metadataShape.nullish().transform((metadata) => metadata ?? null),
@@ -36,7 +38,8 @@ const ofCardShape = linkShape.extend({ entity_id: z.int() })
 /** A contact by its id, or said to be the main one of the card (or not to be). */
 export type ContactLink = number | { id: number; is_main: boolean }
 
-/** An element of a list. `quantity` above 0, `price_id` of the price field to use. */
+/** An element of a list. `quantity` above 0, `price_id` of the price field to use. **Without `quantity` amo makes it 1, on a
+ *  link that is there too**: name it whenever a tie is sent again. */
 export interface ElementLink {
   id: number
   catalog_id: number
@@ -72,7 +75,9 @@ export interface Links {
    * Links what exists. A link that is there already is no fault and is brought to what is said now: the quantity of an
    * element, which contact is the main one. A deal has one company, a new one takes the old one's place.
    * With several in one request and one that amo dislikes (a card or element that is not there, a wrong list) **the others are
-   * linked all the same**: `unknown_outcome`, look with `links`.
+   * linked all the same**: `unknown_outcome`, look with `links`. amo names nothing, so the cards of a refused request are
+   * asked for: the faults name those that are not there where they were given (`contacts.1`, `id` for this card itself),
+   * and when nothing could be tied it is `invalid`.
    */
   link: (id: number, to: Linked) => Promise<void>
   /** Unties. What was not tied, or does not exist, is no fault: amo says nothing of it. */
@@ -125,10 +130,10 @@ const filterShape = z.strictObject({
 
 const written = z.object({
   _embedded: z.object({
-    links: z.array(z.looseObject({ entity_id: z.int().optional(), to_entity_id: z.int(), to_entity_type: z.string() })),
+    links: z.array(softObject({ entity_id: z.int().optional(), to_entity_id: z.int(), to_entity_type: z.string() })),
   }),
 })
-const thereShape = z.looseObject({ id: z.int() })
+const thereShape = softObject({ id: z.int() })
 
 interface Tie {
   entity_id?: number
@@ -191,8 +196,14 @@ const fits = (link: Link, { to_entity_type, to_entity_id, to_catalog_id }: LinkF
   (to_entity_id === undefined || link.to_entity_id === to_entity_id) &&
   (to_catalog_id === undefined || link.metadata?.catalog_id === to_catalog_id)
 
-const listed = <T>(shape: z.ZodType<T>, key: string, operation: string, answer: Answer): T[] =>
-  readAll(shape, operation, answer, readList(key, operation, answer).elements)
+function listed<T>(shape: z.ZodType<T>, key: string, operation: string, answer: Answer): T[] {
+  const { elements, hasNext } = readList(key, operation, answer)
+  /* amo gives every tie of a card at once (seen with 60): what stood on a next page would be dropped in silence. */
+  if (hasNext && key === 'links') {
+    throw new AmoError('unavailable', { operation, faults: [{ path: '_links.next', code: 'more_pages' }] })
+  }
+  return readAll(shape, operation, answer, elements)
+}
 
 const ONE = 'POST /api/v4/{entity}/{entity_id}/link'
 const UNDO = 'POST /api/v4/{entity}/{entity_id}/unlink'
@@ -201,6 +212,15 @@ const MANY = 'POST /api/v4/{entity_type}/link'
 const MANY_UNDO = 'POST /api/v4/{entity_type}/unlink'
 const BULK = 'GET /api/v4/{entity_type}/links'
 const THERE = 'GET /api/v4/{entity}'
+const ELEMENTS = 'GET /api/v4/catalogs/{list_id}/elements'
+
+/* One end of a tie: which card, or element of which list, and where the caller has named it. */
+interface End {
+  type: LinkedType
+  list: number | undefined
+  id: number
+  path: string
+}
 
 /* One tie as a request says it and as the answer does. */
 const keyOf = ({
@@ -241,6 +261,70 @@ function manyOf<S>(
 }
 
 export function createLinks(transport: Transport, owner: LinkOwner): Links {
+  /** Who of the cards of one kind, or of the elements of one list, are there. A list that is not there amo refuses to
+   *  give: none of its elements is. */
+  async function present(type: LinkedType, list: number | undefined, wanted: readonly number[]) {
+    const [operation, key, path] =
+      list === undefined ? [THERE, type, { entity: type }] : [ELEMENTS, 'elements', { list_id: list }]
+    return mapByIds(operation, key, wanted, (chunk) =>
+      pagesOf(transport, {
+        operation,
+        key,
+        shape: thereShape,
+        parts: { path, query: { 'filter[id][]': chunk } },
+        fits: (card) => chunk.includes(card.id),
+      }),
+    ).catch((error: unknown) => {
+      if (list !== undefined && isAmoError(error, 'not_found')) return new Map<number, unknown>()
+      throw error
+    })
+  }
+
+  /**
+   * «Invalid request» of a link names nothing, so the cards and elements it has named are asked for. The faults stand where
+   * the caller has named them: `contacts.1`, `id` for the card itself, `0.contacts.1` among many cards. `isNoneMade`: each
+   * tie lacks an end, so none of them can have been written.
+   */
+  async function absent(body: readonly Tie[], cardOf: (tie: number) => { id: number; at: string }) {
+    const places = new Map<string, number>()
+    const ties = body.map((one, index): End[] => {
+      const { id: card, at } = cardOf(index)
+      const named = at + one.to_entity_type
+      const place = places.get(named) ?? 0
+      places.set(named, place + 1)
+      const list = one.metadata?.catalog_id
+      return [
+        { type: owner, list: undefined, id: card, path: `${at}id` },
+        {
+          type: one.to_entity_type,
+          list: list === undefined ? undefined : Number(list),
+          id: one.to_entity_id,
+          path: `${named}.${place}`,
+        },
+      ]
+    })
+    const ends = ties.flat()
+    const kindOf = ({ type, list }: End): string => `${type} ${list}`
+    const gone = new Set<End>()
+    await Promise.all(
+      [...new Set(ends.map(kindOf))].map(async (kind) => {
+        const asked = ends.filter((end) => kindOf(end) === kind)
+        const found = await present(
+          asked[0]!.type,
+          asked[0]!.list,
+          asked.map((end) => end.id),
+        )
+        for (const end of asked) if (!found.has(end.id)) gone.add(end)
+      }),
+    )
+    /* A card named by many ties is told once. */
+    const paths = new Set(ends.filter((end) => gone.has(end)).map((end) => end.path))
+    return {
+      faults: [...paths].map((path): Fault => ({ path, code: 'not_found' })),
+      isNoneMade: ties.every((both) => both.some((end) => gone.has(end))),
+    }
+  }
+
   /** amo writes what it can and then says «Invalid request» of the whole: then nobody knows what has been written. A request
    *  whose shape is wrong is named by its faults, and nothing of it is written. `placeOf`: whose tie each of a batch is. */
   async function tie(
@@ -263,10 +347,14 @@ export function createLinks(transport: Transport, owner: LinkOwner): Links {
         throw new AmoError('unknown_outcome', { operation, status: answer.status })
       }
     } catch (error) {
-      if (!isAmoError(error, 'invalid') || error.faults.length > 0 || body.length < 2) {
-        throw placeOf ? placed(error, placeOf) : error
-      }
-      throw new AmoError('unknown_outcome', { operation, status: error.status })
+      if (!isAmoError(error, 'invalid') || error.faults.length > 0) throw placeOf ? placed(error, placeOf) : error
+      /* The write is over: whatever becomes of the questions about it, its outcome is what is told. */
+      const { faults, isNoneMade } = await absent(body, (index) =>
+        placeOf ? { id: body[index]!.entity_id!, at: `${placeOf(index)}.` } : { id: Number(path.entity_id), at: '' },
+      ).catch(() => ({ faults: [], isNoneMade: false }))
+      /* A tie alone is not written when refused, neither are ties that each lack an end. */
+      const kind = isNoneMade || body.length < 2 ? 'invalid' : 'unknown_outcome'
+      throw new AmoError(kind, { operation, status: error.status, faults })
     }
   }
 
@@ -353,8 +441,11 @@ export interface Subscriber {
   type: 'user' | 'group'
 }
 
-const subscriberShape = z.looseObject({ subscriber_id: z.int(), type: z.enum(['user', 'group']) })
-const SUBSCRIBERS = 'GET /api/v4/{entity_type}/{id}/subscriptions'
+const subscriberShape = softObject({ subscriber_id: z.int(), type: z.enum(['user', 'group']) })
+const SUBSCRIBERS = {
+  leads: 'GET /api/v4/leads/{id}/subscriptions',
+  customers: 'GET /api/v4/customers/{id}/subscriptions',
+} as const
 
 /** Who follows a deal or a buyer. `null`: there is no such card. */
 export async function subscribersOf(
@@ -362,13 +453,14 @@ export async function subscribersOf(
   owner: 'leads' | 'customers',
   card: number,
 ): Promise<Subscriber[] | null> {
-  checkId(SUBSCRIBERS, card)
+  const operation = SUBSCRIBERS[owner]
+  checkId(operation, card)
   try {
     return await everyOf(transport, {
-      operation: SUBSCRIBERS,
+      operation,
       key: 'subscriptions',
       shape: subscriberShape,
-      parts: { path: { entity_type: owner, id: card } },
+      parts: { path: { id: card } },
     })
   } catch (error) {
     if (isAmoError(error, 'not_found')) return null

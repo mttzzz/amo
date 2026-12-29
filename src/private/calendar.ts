@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import { AmoError } from '../errors.ts'
@@ -109,6 +109,9 @@ function formOf({ responsible_user_id, task_type_id, statuses, is_completed = fa
   return form
 }
 
+const among = (asked: number | readonly number[] | undefined, value: number): boolean =>
+  asked === undefined || [asked].flat().includes(value)
+
 function* daysFrom(from: string, to: string): Generator<string> {
   for (let at = Date.parse(from); at <= Date.parse(to); at += 86_400_000) yield new Date(at).toISOString().slice(0, 10)
 }
@@ -133,9 +136,12 @@ export function createCalendar(transport: Transport): (options: CalendarOptions)
       isRead: true,
     })
     const { items, count_by_days } = readBody(answerShape, DAY, answer).response
-    const count = count_by_days[date.split('-').toReversed().join('-')] ?? 0
-    if (items.length >= count) return items
     const cut = new AmoError('unavailable', { operation: DAY, faults: [{ path: date, code: 'cut' }] })
+    /* Rows without their count may be a part of the day. */
+    const [year, month, dayOfMonth] = date.split('-')
+    const count = count_by_days[`${dayOfMonth}-${month}-${year}`] ?? (items.length > 0 ? undefined : 0)
+    if (count === undefined) throw cut
+    if (items.length >= count) return items
     const part = PARTS[depth]
     if (!part) throw cut
     const named = form[part.key]
@@ -161,6 +167,19 @@ export function createCalendar(transport: Transport): (options: CalendarOptions)
     const answer = await transport.send(ACCOUNT, { query: { with: 'datetime_settings' } })
     const { timezone, date_pattern } = readBody(settingsShape, ACCOUNT, answer)._embedded.datetime_settings
     const momentOf = momentReader(date_pattern, timezone)
+    const dayIn = new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    })
+    /* amo passes over what it does not understand and gives other days, or everybody's. */
+    const isAsked = (date: string, task: CalendarTask): boolean =>
+      dayIn.format(task.complete_till * 1000) === date &&
+      among(options.responsible_user_id, task.responsible.id) &&
+      among(options.task_type_id, task.task_type_id) &&
+      (options.is_completed === 'any' || task.is_completed === (options.is_completed ?? false)) &&
+      (options.statuses === undefined || task.entity?.type === 'leads')
     for (const date of daysFrom(from, to)) {
       const items: CalendarTask[] = []
       const rejected: unknown[] = []
@@ -186,6 +205,9 @@ export function createCalendar(transport: Transport): (options: CalendarOptions)
       }
       if (items.length === 0 && rejected.length > 0) {
         throw new AmoError('unavailable', { operation: DAY, faults: [{ path: 'response.items', code: 'unreadable' }] })
+      }
+      if (!items.every((task) => isAsked(date, task))) {
+        throw new AmoError('unavailable', { operation: DAY, faults: [{ path: date, code: 'filter_ignored' }] })
       }
       yield { day: date, items, rejected }
     }

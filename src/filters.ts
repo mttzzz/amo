@@ -1,11 +1,13 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from './answers.ts'
 import type { Directory, FieldEncoder } from './directory.ts'
 import { AmoError, type Fault, isAmoError } from './errors.ts'
 import { inRange, type ListRequest, type Page, pagesOf, rangeQuery, type TimeRange } from './pages.ts'
 import { checked } from './requests.ts'
-import type { EntityType, Field, FieldsOf, FilledField } from './shapes.ts'
+import type { EntityType, FieldsOf, FilledField } from './shapes/common.ts'
+import type { Field } from './shapes/setup.ts'
+import { softObject } from './shapes/soft.ts'
 import { keepable } from './text.ts'
 import type { Parts, Transport } from './transport.ts'
 
@@ -145,12 +147,52 @@ const isOpen = ({ from, to }: { from?: number | undefined; to?: number | undefin
   from === undefined && to === undefined
 const LEAST_QUERY = 3
 
+/* THE CHECKS EVERY LIST SHARES: what is refused before amo is asked, and what an item has to hold. */
+
+export type ItemCheck<T> = (item: T, slack: 0 | 1) => boolean
+
+/** amo's search finds nothing by fewer than three characters, and answers as if it had looked. */
+export function checkQuery(operation: string, query: string | undefined): void {
+  if (query === undefined || Array.from(query.trim()).length >= LEAST_QUERY) return
+  throw new AmoError('invalid', { operation, faults: [{ path: 'query', code: 'too_short' }] })
+}
+
+/** The whole names to ask for, as amo would have kept them, and whether a name is one of them. */
+export function namesOf(
+  operation: string,
+  name: string | readonly string[],
+): { wanted: string[]; has: (name: string | null | undefined) => boolean } {
+  const wanted = several(name).map(kept)
+  if (!wanted.every(Boolean)) throw new AmoError('invalid', { operation, faults: [{ path: 'name', code: 'empty' }] })
+  const set = new Set(wanted.map((given) => given.toLowerCase()))
+  return { wanted, has: (held) => set.has(kept(held ?? '').toLowerCase()) }
+}
+
+/** Is it one of those asked for? `undefined` when nothing is asked. */
+export function amongOf<T>(
+  asked: number | readonly number[] | undefined,
+  of: (item: T) => number,
+): ItemCheck<T> | undefined {
+  if (asked === undefined) return undefined
+  const wanted = new Set(several(asked))
+  return (item) => wanted.has(of(item))
+}
+
+/** Is it within the borders? `undefined` when none is named: `{}` asks nothing. */
+export function withinOf<T>(
+  asked: TimeRange | undefined,
+  at: (item: T) => number | null | undefined,
+): ItemCheck<T> | undefined {
+  if (!asked || isOpen(asked)) return undefined
+  return (item, slack) => {
+    const moment = at(item)
+    return moment !== null && moment !== undefined && inRange(moment, asked, slack)
+  }
+}
+
 /* Everything amo takes without the package: what it asks and what each card is checked against. */
 function official(operation: string, options: z.infer<typeof leadListOptions>): { query: Query; checks: Check[] } {
-  /* amo answers as if it had looked. */
-  if (options.query !== undefined && Array.from(options.query.trim()).length < LEAST_QUERY) {
-    throw new AmoError('invalid', { operation, faults: [{ path: 'query', code: 'too_short' }] })
-  }
+  checkQuery(operation, options.query)
   const query: Query = {
     query: options.query,
     ...rangeQuery(operation, 'created_at', options.created),
@@ -162,11 +204,10 @@ function official(operation: string, options: z.infer<typeof leadListOptions>): 
   const checks: Check[] = []
 
   const ofList = (name: string, asked: number | readonly number[] | undefined, value: (card: Filterable) => number) => {
-    if (asked === undefined) return
-    const wanted = several(asked)
-    query[`filter[${name}][]`] = wanted
-    const set = new Set(wanted)
-    checks.push((card) => set.has(value(card)))
+    const check = amongOf(asked, value)
+    if (asked === undefined || !check) return
+    query[`filter[${name}][]`] = several(asked)
+    checks.push(check)
   }
   ofList('id', options.id, (card) => card.id)
   ofList('responsible_user_id', options.responsible_user_id, (card) => card.responsible_user_id)
@@ -174,11 +215,9 @@ function official(operation: string, options: z.infer<typeof leadListOptions>): 
   ofList('updated_by', options.updated_by, (card) => card.updated_by ?? -1)
   ofList('pipeline_id', options.pipeline_id, (card) => card.pipeline_id ?? -1)
   if (options.name !== undefined) {
-    const wanted = several(options.name).map(kept)
-    if (!wanted.every(Boolean)) throw new AmoError('invalid', { operation, faults: [{ path: 'name', code: 'empty' }] })
+    const { wanted, has } = namesOf(operation, options.name)
     query['filter[name][]'] = wanted
-    const set = new Set(wanted.map((name) => name.toLowerCase()))
-    checks.push((card) => set.has(kept(card.name ?? '').toLowerCase()))
+    checks.push((card) => has(card.name))
   }
   if (options.statuses !== undefined) {
     /* Nobody asked for is nobody found: without its pairs amo would give everything. */
@@ -200,11 +239,8 @@ function official(operation: string, options: z.infer<typeof leadListOptions>): 
     checks.push((card) => inRange(card.price ?? 0, price))
   }
   const within = (asked: TimeRange | undefined, at: (card: Filterable) => number | null | undefined): void => {
-    if (!asked || isOpen(asked)) return
-    checks.push((card, slack) => {
-      const moment = at(card)
-      return moment !== null && moment !== undefined && inRange(moment, asked, slack)
-    })
+    const check = withinOf(asked, at)
+    if (check) checks.push(check)
   }
   within(options.created, (card) => card.created_at)
   within(options.updated, (card) => card.updated_at)
@@ -423,7 +459,7 @@ const PAGE_OF: Readonly<Record<EntityType, string>> = {
 }
 /* Its own count of pages amo leaves at 1 when nothing but stages is filtered, so it is not read. */
 const pageShape = z.object({
-  response: z.looseObject({ items: z.array(z.looseObject({ id: z.int().positive() })) }),
+  response: softObject({ items: z.array(softObject({ id: z.int().positive() })) }),
 })
 
 /** The page of deals shows the open ones of every stage named to it; unnamed, neither the closed nor anything else is sure. */
@@ -442,10 +478,10 @@ async function stagesOf(directory: Directory, options: z.infer<typeof leadListOp
           .filter(({ type }) => type !== 1)
           .map(({ id, pipeline_id: pipeline }) => ({ pipeline_id: pipeline, status_id: id })),
       )
-  const byPipeline = Map.groupBy(pairs, (pair) => pair.pipeline_id)
-  return Object.fromEntries(
-    [...byPipeline].map(([pipeline, of]) => [`filter[pipe][${pipeline}][]`, of.map(({ status_id }) => status_id)]),
-  )
+  const stages: Record<string, number[]> = {}
+  for (const { pipeline_id: pipeline, status_id } of pairs)
+    (stages[`filter[pipe][${pipeline}][]`] ??= []).push(status_id)
+  return stages
 }
 
 async function namedByPage(transport: Transport, type: EntityType, form: Form): Promise<number[]> {

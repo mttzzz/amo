@@ -1,0 +1,17 @@
+# Checks before `git push`: one at a time, up to the first failure. The repository is public and a commit goes out at once,
+# so this is the only stop before it. They change nothing: a red one is cured and committed.
+#
+# The package has no `postinstall` (whoever installs it would run it): `lefthook install` once in a new checkout.
+# Steps go through scripts/hook-run.sh: in the lane, not on the host.
+
+pre-push:
+  piped: true
+  jobs:
+    - name: fmt:check
+      run: sh scripts/hook-run.sh bun run fmt:check
+    - name: lint
+      run: sh scripts/hook-run.sh bun run lint
+    - name: typecheck
+      run: sh scripts/hook-run.sh bun run typecheck
+    - name: types:check
+      run: sh scripts/hook-run.sh bun run types:check

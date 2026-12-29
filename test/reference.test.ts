@@ -11,7 +11,6 @@ const SRC = join(import.meta.dirname, '../src')
 const UNSUPPORTED: string[] = [
   'GET /api/v4/leads/unsorted/summary',
   'POST /api/v4/leads/unsorted/{uid}/link',
-  'GET /api/v4/leads/{id}/subscriptions',
   'PATCH /api/v4/{entity_type}',
   'PATCH /api/v4/{entity_type}/{id}',
   'GET /oauth2/account/subdomain',

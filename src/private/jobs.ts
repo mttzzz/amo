@@ -1,14 +1,16 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import type { Directory } from '../directory.ts'
 import { AmoError, type Fault } from '../errors.ts'
 import { encodeFields, type FieldInputs, type WriteOptions } from '../fields.ts'
 import { tagNames } from '../inputs.ts'
-import { checked, checkId } from '../requests.ts'
+import { pagesOf } from '../pages.ts'
+import { afterWrite, checked, checkId } from '../requests.ts'
+import { softObject } from '../shapes/soft.ts'
 import type { Parts, Scalar, Transport } from '../transport.ts'
 import { readPeople } from './account.ts'
-import { cardsById, type Listed } from './cards.ts'
+import { cardsById, idOnly, type Listed } from './cards.ts'
 import { holds, isJobField, jobValues } from './job-fields.ts'
 import { awaitJob, type JobStatus, jobStatus, type WaitOptions } from './job.ts'
 import { startedJob } from './shapes.ts'
@@ -26,7 +28,10 @@ const MOST = 1500
 
 export type Cards = 'leads' | 'contacts' | 'companies'
 
-/** amo's filter of the list of deals. Only these obey: what it does not know it ignores, and the job takes everybody. */
+/** amo's filter of the list of deals. Only these obey: what it does not know it ignores, and the job takes everybody. So
+ *  a **job** needs `statuses` or `responsible_user_id`, which the official list can check, and is not started when the
+ *  page counts more deals than that list has. **The deals among the incoming requests are deals too**: a job that moves,
+ *  gives away or removes them accepts or declines the requests. */
 export interface LeadFilter {
   /** The stages the deals stand in. Without them only the **open** deals are taken, by a job and by `count`. */
   statuses?: readonly { pipeline_id: number; status_id: number }[]
@@ -92,7 +97,7 @@ const filterShape = z.strictObject({
     .array(z.strictObject({ pipeline_id: id, status_id: id }))
     .readonly()
     .optional(),
-  responsible_user_id: z.union([z.int().nonnegative(), someIds]).optional(),
+  responsible_user_id: z.union([id, someIds]).optional(),
   tags: someIds.optional(),
 })
 const tagShape = z.strictObject({ add: z.array(z.string()).optional(), remove: z.array(z.string()).optional() })
@@ -102,21 +107,26 @@ const stageShape = z.strictObject({
   close_tasks: z.boolean().optional(),
   loss_reason_id: id.optional(),
 })
+/* amo takes a reason only with a lost deal, and passes over it elsewhere. */
+const stageMoveShape = stageShape.refine((to) => to.loss_reason_id === undefined || to.status_id === 143, {
+  path: ['loss_reason_id'],
+})
 
-const cardShape = z.looseObject({
+const cardShape = softObject({
   id,
   responsible_user_id: z.int(),
   status_id: z.int().optional(),
   pipeline_id: z.int().optional(),
+  loss_reason_id: z.int().nullish(),
   custom_fields_values: z
     .array(
-      z.looseObject({
+      softObject({
         field_id: z.int(),
-        values: z.array(z.looseObject({ value: z.unknown(), enum_id: z.int().nullish() })),
+        values: z.array(softObject({ value: z.unknown(), enum_id: z.int().nullish() })),
       }),
     )
     .nullish(),
-  _embedded: z.looseObject({ tags: z.array(z.looseObject({ name: z.string() })).nullish() }).optional(),
+  _embedded: softObject({ tags: z.array(softObject({ name: z.string() })).nullish() }).optional(),
 })
 type CardRead = z.infer<typeof cardShape>
 
@@ -169,18 +179,88 @@ export function createJobs(transport: Transport, directory: Directory): Jobs {
     jobId: number,
     ids: readonly number[] | null,
     check: (of: readonly number[]) => Promise<number[]>,
+    { most, left = [] }: { most?: number; left?: readonly number[] },
   ): Job {
     return {
       id: jobId,
       status: () => jobStatus(transport, jobId),
       async wait(options) {
-        const status = await awaitJob(transport, jobId, options)
+        const status = await afterWrite(SET, () => awaitJob(transport, jobId, options))
         if (status.state === 'failed' && (ids || status.total > 0)) {
-          throw new AmoError('invalid', { operation: SET, faults: [{ path: 'job', code: 'failed' }] })
+          /* amo says no more of a failed job than that it failed, and counts every card it went through: the cards
+             themselves tell whether any of them was changed. */
+          const isUntouched = ids
+            ? (await afterWrite(SET, () => check(ids))).length === ids.length
+            : status.processed === 0
+          const kind = isUntouched ? 'invalid' : 'unknown_outcome'
+          throw new AmoError(kind, { operation: SET, faults: [{ path: 'job', code: 'failed' }] })
         }
-        return { ...status, unchanged: ids ? await check(ids) : [] }
+        if (most !== undefined && status.total > most) {
+          const faults = [{ path: 'filter', code: 'more_than_asked' }]
+          throw new AmoError('unknown_outcome', { operation: SET, faults })
+        }
+        return { ...status, unchanged: ids ? [...(await afterWrite(SET, () => check(ids))), ...left] : [] }
       },
     }
+  }
+
+  async function count(input: LeadFilter): Promise<number> {
+    const form = filterForm(COUNT, input)
+    if (!form) return 0
+    const parts: Parts = { query: { only_count: 'Y' }, form: { useFilter: 'y', ...form }, isRead: true }
+    return readBody(softObject({ count: z.int() }), COUNT, await transport.send(COUNT, parts)).count
+  }
+
+  /* How many deals the official list has under the conditions it knows. */
+  async function official({ statuses, responsible_user_id }: LeadFilter): Promise<number> {
+    const users = responsible_user_id === undefined ? undefined : [responsible_user_id].flat()
+    const query: Record<string, Scalar | readonly Scalar[]> = {}
+    for (const [index, { pipeline_id, status_id }] of (statuses ?? []).entries()) {
+      query[`filter[statuses][${index}][pipeline_id]`] = pipeline_id
+      query[`filter[statuses][${index}][status_id]`] = status_id
+    }
+    if (users) query['filter[responsible_user_id][]'] = users
+    const request = {
+      operation: 'GET /api/v4/leads',
+      key: 'leads',
+      shape: cardShape,
+      parts: { query },
+      fits: (card: CardRead): boolean =>
+        (!users || users.includes(card.responsible_user_id)) &&
+        (!statuses || statuses.some((one) => one.status_id === card.status_id && one.pipeline_id === card.pipeline_id)),
+    }
+    let found = 0
+    for await (const { items, rejected } of pagesOf(transport, request)) found += items.length + rejected.length
+    return found
+  }
+
+  /* A filter amo would drop a condition of takes more than was asked for, «every open deal» at the worst. */
+  async function checkedFilter(filter: LeadFilter): Promise<number | null> {
+    const { statuses, responsible_user_id } = filter
+    if (statuses === undefined && responsible_user_id === undefined) {
+      throw new AmoError('invalid', { operation: SET, faults: [{ path: 'filter', code: 'needs_stage_or_person' }] })
+    }
+    for (const { pipeline_id, status_id } of statuses ?? []) {
+      // oxlint-disable-next-line no-await-in-loop -- the dictionary is remembered
+      if (!(await directory.stage(pipeline_id, status_id))) {
+        const faults = [{ path: 'filter.statuses', code: 'not_found' }]
+        throw new AmoError('not_found', { operation: SET, faults })
+      }
+    }
+    if (responsible_user_id !== undefined) {
+      const people = new Set((await readPeople(transport)).map((person) => person.id))
+      if ([responsible_user_id].flat().some((user) => !people.has(user))) {
+        const faults = [{ path: 'filter.responsible_user_id', code: 'not_found' }]
+        throw new AmoError('not_found', { operation: SET, faults })
+      }
+    }
+    const taken = await count(filter)
+    if (taken === 0) return null
+    const most = await official(filter)
+    if (taken > most) {
+      throw new AmoError('invalid', { operation: SET, faults: [{ path: 'filter', code: 'not_obeyed' }] })
+    }
+    return most
   }
 
   async function start(
@@ -194,6 +274,7 @@ export function createJobs(transport: Transport, directory: Directory): Jobs {
     const form: Form = { [`${base}[entity_type]`]: ENTITY[what], [`${base}[multiaction_type]`]: action }
     fill(form, `${base}[data]`, data)
     let ids: number[] | null = null
+    const limits: { most?: number; left?: readonly number[] } = {}
     /* Not `'filter' in target`: a list has a `filter` of its own. */
     if (!isList(target)) {
       if (what !== 'leads') {
@@ -201,6 +282,9 @@ export function createJobs(transport: Transport, directory: Directory): Jobs {
       }
       const filter = filterForm(SET, target.filter)
       if (!filter) return null
+      const most = await checkedFilter(target.filter)
+      if (most === null) return null
+      limits.most = most
       /* The keys of the list's own request, one level down. */
       for (const [key, value] of Object.entries(filter))
         form[`${base}[filter][filter]${key.slice('filter'.length)}`] = value
@@ -212,14 +296,21 @@ export function createJobs(transport: Transport, directory: Directory): Jobs {
       if (ids.length > MOST) {
         throw new AmoError('invalid', { operation: SET, faults: [{ path: 'ids', code: 'too_many', max: MOST }] })
       }
+      /* To amo contacts and companies are one table: a job over contacts would take a company of that id. */
+      if (what === 'contacts' || what === 'companies') {
+        const there = await cardsById(transport, what, ids, idOnly)
+        if (action !== ACTION.remove) limits.left = ids.filter((card) => !there.has(card))
+        ids = ids.filter((card) => there.has(card))
+        if (ids.length === 0) return null
+      }
       form[`${base}[ids][]`] = ids
     }
-    return jobOf(startedJob(SET, await transport.send(SET, { form })), ids, check)
+    return jobOf(startedJob(SET, await transport.send(SET, { form })), ids, check, limits)
   }
 
   return {
     async stage(target, to) {
-      const { pipeline_id, status_id, close_tasks = false, loss_reason_id } = checked(SET, stageShape, to)
+      const { pipeline_id, status_id, close_tasks = false, loss_reason_id } = checked(SET, stageMoveShape, to)
       /* amo calls the job failed and does not say why. */
       if (!(await directory.stage(pipeline_id, status_id))) {
         throw new AmoError('not_found', { operation: SET, faults: [{ path: 'status_id', code: 'not_found' }] })
@@ -230,7 +321,10 @@ export function createJobs(transport: Transport, directory: Directory): Jobs {
         close_tasks: close_tasks ? 1 : 0,
         ...(loss_reason_id !== undefined && { LOSS_REASON_ID: loss_reason_id }),
       }
-      const moved = (card: CardRead): boolean => card.status_id === status_id && card.pipeline_id === pipeline_id
+      const moved = (card: CardRead): boolean =>
+        card.status_id === status_id &&
+        card.pipeline_id === pipeline_id &&
+        (loss_reason_id === undefined || card.loss_reason_id === loss_reason_id)
       return start('leads', ACTION.stage, data, target, unchanged('leads', moved))
     },
     async responsible(what, target, userId) {
@@ -263,7 +357,8 @@ export function createJobs(transport: Transport, directory: Directory): Jobs {
       const { encoded } = encodeFields(known, inputs, options)
       const values = encoded.map(({ field_id, values: written }) => {
         const field = known.find((one) => one.id === field_id)
-        if (!field || !isJobField(field)) faults.push({ path: `fields.${field_id}`, code: 'not_in_job' })
+        if (!field || !isJobField(field))
+          faults.push({ path: `fields.${field_id}`, code: 'not_in_job', ...(field && { name: field.name }) })
         return { field, written }
       })
       if (faults.length > 0) throw new AmoError('invalid', { operation: SET, faults })
@@ -286,12 +381,7 @@ export function createJobs(transport: Transport, directory: Directory): Jobs {
       ]
       return start(what, ACTION.remove, { data: { ACTION: 'DELETE' } }, target, present)
     },
-    async count(input) {
-      const form = filterForm(COUNT, input)
-      if (!form) return 0
-      const parts: Parts = { query: { only_count: 'Y' }, form: { useFilter: 'y', ...form }, isRead: true }
-      return readBody(z.looseObject({ count: z.int() }), COUNT, await transport.send(COUNT, parts)).count
-    },
+    count,
     get: (jobId) => jobStatus(transport, jobId),
   }
 }

@@ -266,6 +266,12 @@ const BOTS: StartOptions = {
   botWaits: [7],
 }
 
+test('a bot tells whether it is a favourite of the key’s person only when asked', async () => {
+  const { amo } = await start({ bots: [{ id: 1, is_favorite: true }] })
+  expect(await amo.bots.get(1)).not.toHaveProperty('is_favorite')
+  expect((await amo.bots.get(1, { favorite: true }))?.is_favorite).toBeTrue()
+})
+
 test('a bot that is switched off or not there is told before amo answers 202 to nothing', async () => {
   const { server, amo } = await start(BOTS)
   const on = { entity_id: 10, entity_type: 'leads' as const }

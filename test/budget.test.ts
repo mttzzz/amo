@@ -1,4 +1,4 @@
-import { afterEach, expect, jest, test } from 'bun:test'
+import { afterEach, expect, jest, spyOn, test } from 'bun:test'
 
 import { createBudget } from '../src/index.ts'
 import { flush, pass } from './support.ts'
@@ -71,6 +71,30 @@ test('a share need not be a whole number, and is kept then too; nought is no sha
   const turns = Array.from({ length: 3 }, () => budget.turn('high'))
   await flush()
   expect(turns.map((turn) => Bun.peek.status(turn))).toEqual(['fulfilled', 'fulfilled', 'pending'])
+  /* amo looks at every second by itself: six and a half are six in each, not a seventh after 870 ms. */
+  const fraction = createBudget({ perSecond: 6.9 })
+  const many = Array.from({ length: 7 }, () => fraction.turn('high'))
+  await pass(999)
+  expect(Bun.peek.status(many[6]!)).toBe('pending')
+  await pass(1)
+  expect(Bun.peek.status(many[6]!)).toBe('fulfilled')
+})
+
+/* A queue that looks again every millisecond costs a processor while it waits. */
+test('whoever waits sleeps until there may be a turn: for a free slot and through the quiet after a 429', async () => {
+  jest.useFakeTimers()
+  const timers = spyOn(globalThis, 'setTimeout')
+  const budget = createBudget({ perSecond: 1 })
+  await budget.turn('high')
+  const next = budget.turn('high')
+  await pass(999)
+  budget.limited()
+  await pass(999)
+  expect(Bun.peek.status(next)).toBe('pending')
+  await pass(1)
+  expect(Bun.peek.status(next)).toBe('fulfilled')
+  expect(timers.mock.calls.length).toBeLessThan(5)
+  timers.mockRestore()
 })
 
 test('whoever gives up takes nothing with him: no turn, and no timer that keeps the process alive', async () => {

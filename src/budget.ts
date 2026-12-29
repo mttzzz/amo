@@ -24,13 +24,13 @@ interface Waiter {
 /** A budget within one process: at most `perSecond` starts in any second. Clients on one key share one budget. */
 export function createBudget({ perSecond }: { perSecond: number }): Budget {
   if (!(perSecond > 0)) throw new RangeError('perSecond must be above 0')
-  /* Half a request a second is one in two seconds. */
+  /* Half a request a second is one in two seconds. Six and a half are six: amo looks at every second by itself. */
   const slots = Math.max(1, Math.floor(perSecond))
-  const windowMs = (1000 * slots) / perSecond
+  const windowMs = Math.max(1000, 1000 / perSecond)
   const starts: number[] = []
   let waiting: Waiter[] = []
   let limitedAt = Number.NEGATIVE_INFINITY
-  let timer: NodeJS.Timeout | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
 
   /* Every change of the queue, of the clock and of amo's mood goes through here, so a 429 is heard by those who wait too. */
   function pump(): void {
@@ -56,29 +56,28 @@ export function createBudget({ perSecond }: { perSecond: number }): Budget {
   }
 
   return {
-    turn(priority, signal) {
-      const { promise, resolve, reject } = Promise.withResolvers<number>()
-      if (signal?.aborted) {
-        reject(signal.reason)
-        return promise
-      }
-      const waiter: Waiter = {
-        priority,
-        go(comeBackMs) {
-          signal?.removeEventListener('abort', giveUp)
-          resolve(comeBackMs)
-        },
-      }
-      function giveUp(): void {
-        waiting = waiting.filter((other) => other !== waiter)
+    turn: (priority, signal) =>
+      new Promise((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(signal.reason)
+          return
+        }
+        const waiter: Waiter = {
+          priority,
+          go(comeBackMs) {
+            signal?.removeEventListener('abort', giveUp)
+            resolve(comeBackMs)
+          },
+        }
+        function giveUp(): void {
+          waiting = waiting.filter((other) => other !== waiter)
+          pump()
+          reject(signal?.reason)
+        }
+        signal?.addEventListener('abort', giveUp, { once: true })
+        waiting.push(waiter)
         pump()
-        reject(signal?.reason)
-      }
-      signal?.addEventListener('abort', giveUp, { once: true })
-      waiting.push(waiter)
-      pump()
-      return promise
-    },
+      }),
     limited() {
       limitedAt = performance.now()
       pump()

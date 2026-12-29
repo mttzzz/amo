@@ -52,7 +52,7 @@ import type {
 } from './types.ts'
 import { ADDRESS_PARTS, LEGAL_PARTS, fullName, writeFields, zoneOffset } from './values.ts'
 
-export interface FieldInput {
+export interface SeedFieldValue {
   field_id?: number
   field_code?: string | null
   values: Partial<FieldValue>[]
@@ -66,7 +66,7 @@ export interface SeedEmbedded {
 }
 
 export type SeedCard<T extends Card> = Partial<Omit<T, 'custom_fields_values' | '_embedded'>> & {
-  custom_fields_values?: FieldInput[] | null
+  custom_fields_values?: SeedFieldValue[] | null
   _embedded?: SeedEmbedded
 }
 
@@ -100,7 +100,11 @@ export interface Seed {
   notes?: Partial<Note>[]
   unsorted?: SeedUnsorted[]
   catalogs?: Partial<Catalog>[]
-  catalogElements?: (Partial<CatalogElement> & { catalog_id: number })[]
+  catalogElements?: (Partial<Omit<CatalogElement, 'custom_fields_values'>> & {
+    catalog_id: number
+    /** As a write takes them: by the id of the field or by its code. */
+    custom_fields_values?: SeedFieldValue[] | null
+  })[]
   sources?: Partial<Source>[]
   webhooks?: (Partial<Webhook> & { destination: string })[]
   bots?: Partial<Bot>[]
@@ -305,12 +309,13 @@ const ONE_OF = {
   companies: 'company',
   customers: 'customer',
   tasks: 'task',
+  catalog_elements: 'catalog_element',
 } as const
 
 export function emit(
   world: World,
   type: string,
-  entity: Ref | { type: 'customers' | 'tasks'; id: number },
+  entity: Ref | { type: 'customers' | 'tasks' | 'catalog_elements'; id: number },
   now: number,
   /** `by`: whom the event names as its author; nobody for what a key writes of its own. */
   values: { after?: unknown[]; before?: unknown[]; by?: number } = {},

@@ -1,4 +1,7 @@
-import { z } from 'zod'
+import { z } from '#zod'
+
+import { selfLinks } from '../shapes/common.ts'
+import { extra, softObject } from '../shapes/soft.ts'
 
 /* THE ROWS OF THE OLD LISTS. amo's own names; only what is certain is required. Its PHP writes an empty list or object as
    `{}` and an absent moment or id as 0: both are told plainly here. */
@@ -17,24 +20,27 @@ const orNone = z
   .transform((value) => value || null)
   .nullish()
 
-const company = nothingAs(null, z.looseObject({ id, name: z.string().nullish() }).nullable())
-const linked = nothingAs({ id: [] }, z.looseObject({ id: z.array(id) }))
-const tags = nothingAs([], z.array(z.looseObject({ id, name: z.string() })))
+const company = nothingAs(null, softObject({ id, name: z.string().nullish() }).nullable())
+const linked = nothingAs({ id: [] }, softObject({ id: z.array(id) }))
+const tags = nothingAs([], z.array(softObject({ id, name: z.string() })))
 const fields = nothingAs(
   [],
   z.array(
-    z.looseObject({
+    softObject({
       id,
       name: z.string(),
       code: z.string().nullish(),
       type_id: z.int(),
-      values: z.array(z.looseObject({ value: z.unknown(), enum: z.int().nullish() })),
+      values: z.array(softObject({ value: z.unknown(), enum: z.int().nullish() })),
     }),
   ),
 )
 
 const common = {
   id,
+  account_id: extra(z.int()),
+  group_id: extra(z.int()),
+  _links: selfLinks,
   responsible_user_id: z.int(),
   created_by: z.int().nullish(),
   updated_by: z.int().nullish(),
@@ -50,27 +56,35 @@ const named = {
 }
 const card = { ...named, company }
 
-const lead = z.looseObject({
+const lead = softObject({
   ...card,
   pipeline_id: id,
   status_id: id,
   sale: z.number().nullish(),
+  sale_with_minor_units: extra(z.number().nullable()),
   is_deleted: z.boolean().optional(),
   closed_at: orNone,
   loss_reason_id: orNone,
-  main_contact: nothingAs(null, z.looseObject({ id }).nullable()),
+  main_contact: nothingAs(null, softObject({ id }).nullable()),
   contacts: linked,
 })
-const person = z.looseObject({
+const person = softObject({
   ...card,
   first_name: z.string().nullish(),
   last_name: z.string().nullish(),
   leads: linked,
   is_unsorted: z.boolean().optional(),
+  customers: extra(z.unknown()),
 })
 /* A company's row has no company and no names of a person. */
-const firm = z.looseObject({ ...named, leads: linked, contacts: linked, is_unsorted: z.boolean().optional() })
-const task = z.looseObject({
+const firm = softObject({
+  ...named,
+  leads: linked,
+  contacts: linked,
+  is_unsorted: z.boolean().optional(),
+  customers: extra(z.unknown()),
+})
+const task = softObject({
   ...common,
   /** The card: 1 a contact, 2 a deal, 3 a company; 0 and no `element_id`: none. */
   element_id: z.int(),
@@ -80,9 +94,10 @@ const task = z.looseObject({
   is_completed: z.boolean(),
   complete_till_at: moment,
   duration: z.int().nullish(),
-  result: nothingAs(null, z.looseObject({ text: z.string().nullish() }).nullable()),
+  author_name: extra(z.string().nullable()),
+  result: nothingAs(null, softObject({ text: z.string().nullish() }).nullable()),
 })
-const note = z.looseObject({
+const note = softObject({
   ...common,
   element_id: id,
   element_type: z.int(),
@@ -90,6 +105,8 @@ const note = z.looseObject({
   note_type: z.int(),
   text: z.string().nullish(),
   params: nothingAs(null, z.record(z.string(), z.unknown()).nullish()),
+  is_editable: extra(z.boolean()),
+  attachment: extra(z.unknown()),
 })
 
 export const OLD_ROWS = { leads: lead, contacts: person, companies: firm, tasks: task, notes: note }

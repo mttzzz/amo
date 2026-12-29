@@ -10,3 +10,7 @@
 /oxlint.base.json export-ignore
 /bun.lock export-ignore
 /tsconfig.json export-ignore
+/lefthook.yml export-ignore
+
+# Written by `bun run types`.
+/types/** linguist-generated

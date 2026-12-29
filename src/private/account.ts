@@ -1,7 +1,9 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
-import { type Field, type Person, type Pipeline, pipelineShape } from '../shapes.ts'
+import { type Field, type Person, type Pipeline, pipelineShape } from '../shapes/setup.ts'
+import { softObject } from '../shapes/soft.ts'
+import { sorted } from '../sorted.ts'
 import type { Transport } from '../transport.ts'
 import { idShape, mapOf } from './shapes.ts'
 
@@ -101,11 +103,10 @@ const oldField = z
     enums: enums ? Object.entries(enums).map(([option, value]) => ({ id: Number(option), value })) : null,
   }))
 
-const oldPipeline = z
-  .looseObject({ statuses: z.record(z.string(), z.looseObject({ sort: z.int() })) })
+const oldPipeline = softObject({ statuses: z.record(z.string(), softObject({ sort: z.int() })) })
   .transform(({ statuses, ...pipeline }) => ({
     ...pipeline,
-    _embedded: { statuses: Object.values(statuses).toSorted((a, b) => a.sort - b.sort) },
+    _embedded: { statuses: sorted(Object.values(statuses), (a, b) => a.sort - b.sort) },
   }))
   .pipe(pipelineShape)
 
@@ -149,7 +150,7 @@ const accountShape = z.object({
       }),
       pipelines: z
         .record(z.string(), oldPipeline)
-        .transform((all) => Object.values(all).toSorted((a, b) => a.sort - b.sort)),
+        .transform((all) => sorted(Object.values(all), (a, b) => a.sort - b.sort)),
       task_types: z.array(z.object({ id: z.int(), name: z.string() })),
     }),
   }),

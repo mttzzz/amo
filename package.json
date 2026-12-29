@@ -7,20 +7,63 @@
     "type": "git",
     "url": "git+https://github.com/mttzzz/amo.git"
   },
+  "bin": {
+    "amo": "./src/cli/index.ts"
+  },
   "files": [
-    "src"
+    "src",
+    "types",
+    "docs"
   ],
   "type": "module",
   "sideEffects": false,
+  "imports": {
+    "#zod": {
+      "browser": "./src/page/zod.ts",
+      "default": "zod"
+    }
+  },
   "exports": {
-    ".": "./src/index.ts",
-    "./chats": "./src/chats/index.ts",
-    "./files": "./src/files/index.ts",
-    "./oauth": "./src/oauth/index.ts",
-    "./private": "./src/private/index.ts",
-    "./reference": "./src/reference/index.ts",
-    "./test": "./src/test/index.ts",
-    "./walk": "./src/walk/index.ts"
+    ".": {
+      "types": "./types/index.d.ts",
+      "default": "./src/index.ts"
+    },
+    "./chats": {
+      "types": "./types/chats/index.d.ts",
+      "default": "./src/chats/index.ts"
+    },
+    "./files": {
+      "types": "./types/files/index.d.ts",
+      "default": "./src/files/index.ts"
+    },
+    "./oauth": {
+      "types": "./types/oauth/index.d.ts",
+      "default": "./src/oauth/index.ts"
+    },
+    "./page": {
+      "types": "./types/page/index.d.ts",
+      "default": "./src/page/index.ts"
+    },
+    "./private": {
+      "types": "./types/private/index.d.ts",
+      "default": "./src/private/index.ts"
+    },
+    "./reference": {
+      "types": "./types/reference/index.d.ts",
+      "default": "./src/reference/index.ts"
+    },
+    "./test": {
+      "types": "./types/test/index.d.ts",
+      "default": "./src/test/index.ts"
+    },
+    "./walk": {
+      "types": "./types/walk/index.d.ts",
+      "default": "./src/walk/index.ts"
+    },
+    "./webhooks": {
+      "types": "./types/hooks/index.d.ts",
+      "default": "./src/hooks/index.ts"
+    }
   },
   "scripts": {
     "fmt": "bun fmt --no-script",
@@ -29,6 +72,9 @@
     "lint:fix": "bun lint --no-script --fix --type-aware --type-check -f unix",
     "typecheck": "bun check --no-script",
     "test": "bun test ./test",
+    "test:page": "bun test --conditions browser ./test",
+    "types": "bun scripts/types.ts",
+    "types:check": "bun scripts/types.ts --check",
     "reference": "bun scripts/reference.ts"
   },
   "dependencies": {

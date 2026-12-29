@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readAll, readList } from './answers.ts'
 import type { Directory } from './directory.ts'
@@ -9,13 +9,17 @@ import {
   changeMany,
   checked,
   checkId,
-  getOne,
+  getNamed,
   removeOne,
+  afterWrite,
   saysNothing,
   writeMany,
   writeOne,
 } from './requests.ts'
-import { enumShape, type Field, type FieldsOf, fieldShape, listOf } from './shapes.ts'
+import { type FieldsOf, listOf, selfLinks } from './shapes/common.ts'
+import { enumShape, type Field, fieldShape } from './shapes/setup.ts'
+import { extra, softObject } from './shapes/soft.ts'
+import { sorted } from './sorted.ts'
 import { keepable } from './text.ts'
 import type { Parts, Transport } from './transport.ts'
 
@@ -54,12 +58,14 @@ const sort = z.int().min(0).max(99_999)
 /* Capitals, digits, `_` and `-`; the codes amo itself has (`UTM_SOURCE`, `PHONE`) are taken. */
 const code = z.string().regex(/^[\dA-Z_-]{1,64}$/u)
 const requiredStatus = z.strictObject({ pipeline_id: id, status_id: id })
+const oneForStage = (list: readonly { status_id: number }[]): boolean =>
+  new Set(list.map(({ status_id }) => status_id)).size === list.length
 /* amo keeps one pipeline for each of the stages 142 and 143: a second one is left out without a word. */
-const requiredStatuses = z
-  .array(requiredStatus)
-  .refine((list) => new Set(list.map(({ status_id }) => status_id)).size === list.length, { path: ['status_id'] })
+const requiredStatuses = z.array(requiredStatus).refine(oneForStage, { path: ['status_id'] })
 /* amo reads every number of such an entry as a stage, `pipeline_id` among them: only the stage is sent. */
-const hiddenStatuses = z.array(z.strictObject({ pipeline_id: id.optional(), status_id: id }))
+const hiddenStatuses = z
+  .array(z.strictObject({ pipeline_id: id.optional(), status_id: id }))
+  .refine(oneForStage, { path: ['status_id'] })
 
 const newEnum = z.strictObject({
   value: text,
@@ -159,14 +165,14 @@ const fieldChanges = z
 export type CustomFieldInput = z.input<typeof fieldInput>
 export type CustomFieldChange = z.input<typeof fieldChange>
 
-const stageRef = z.looseObject({ pipeline_id: z.int(), status_id: z.int() })
+const stageRef = softObject({ pipeline_id: z.int(), status_id: z.int() })
 
 /** A field as amo keeps it. A change may answer its lists as objects with gaps in their keys; they are lists here. */
-const definitionShape = z.looseObject({
+const definitionShape = softObject({
   ...fieldShape.shape,
-  enums: listOf(z.looseObject(enumShape.shape)).nullish(),
-  is_predefined: z.boolean().nullish(),
-  is_deletable: z.boolean().nullish(),
+  enums: listOf(softObject(enumShape.shape)).nullish(),
+  is_predefined: extra(z.boolean().nullable()),
+  is_deletable: extra(z.boolean().nullable()),
   required_statuses: listOf(stageRef).nullish(),
   /* `pipeline_id` is the main pipeline whatever pipeline the stage is in. */
   hidden_statuses: listOf(stageRef).nullish(),
@@ -174,26 +180,32 @@ const definitionShape = z.looseObject({
   currency: z.string().nullish(),
   tracking_callback: z.string().nullish(),
   chained_lists: listOf(
-    z.looseObject({ title: z.string().nullish(), catalog_id: z.int(), parent_catalog_id: z.int().nullish() }),
+    softObject({ title: z.string().nullish(), catalog_id: z.int(), parent_catalog_id: z.int().nullish() }),
   ).nullish(),
   search_in: z.union([z.int(), z.string()]).nullish(),
-  entity_type: z.string().nullish(),
-  catalog_id: z.int().nullish(),
+  entity_type: extra(z.string().nullable()),
+  catalog_id: extra(z.int().nullable()),
+  account_id: extra(z.int()),
+  /** Of kinds of fields that have settings of their own; `null` of the others. */
+  settings: extra(z.unknown()),
+  triggers: extra(z.unknown()),
+  _links: selfLinks,
 })
 export type FieldDefinition = z.infer<typeof definitionShape>
 
 /* GROUPS. */
 
-const groupShape = z.looseObject({
+const groupShape = softObject({
   /** `default`, `statistic`, a number of products, or `leads_…`. */
   id: z.string().min(1),
   name: z.string(),
   sort: z.int().nullish(),
   /** In their order. The `default` group names none, though the fields without another are in it. */
   fields: listOf(id).nullish(),
-  is_predefined: z.boolean().nullish(),
-  type: z.string().nullish(),
-  entity_type: z.string().nullish(),
+  is_predefined: extra(z.boolean().nullable()),
+  type: extra(z.string().nullable()),
+  entity_type: extra(z.string().nullable()),
+  _links: selfLinks,
 })
 export type FieldGroup = z.infer<typeof groupShape>
 
@@ -337,29 +349,57 @@ function wire<T extends Change>({ hidden_statuses: _, enums, ...rest }: T) {
 }
 
 const pairs = (list: readonly { pipeline_id?: number; status_id: number }[] | null | undefined) =>
-  (list ?? [])
-    .map(({ pipeline_id, status_id }) => `${pipeline_id}:${status_id}`)
-    .toSorted()
-    .join()
+  sorted((list ?? []).map(({ pipeline_id, status_id }) => `${pipeline_id}:${status_id}`)).join()
 const stages = (list: readonly { status_id: number }[] | null | undefined) =>
-  (list ?? [])
-    .map(({ status_id }) => status_id)
-    .toSorted((a, b) => a - b)
-    .join()
+  sorted(
+    (list ?? []).map(({ status_id }) => status_id),
+    (a, b) => a - b,
+  ).join()
 
-/* An option without an id keeps the id of one with the same text, so that what points at it by id still does. */
-const needsIds = (change: Change): boolean => change.enums?.some((option) => option.id === undefined) ?? false
+/* An option without an id keeps the id of one with the same text (of a category: under the same parent), so that what
+   points at it by id still does. */
+const needsIds = (change: Change): boolean =>
+  [...(change.enums ?? []), ...(change.nested ?? [])].some((option) => option.id === undefined)
 
-function keepIds(change: Change, existing: Field['enums']): Change {
-  if (!change.enums) return change
-  const free = (existing ?? []).filter((option) => !change.enums?.some((one) => one.id === option.id))
-  const enums = change.enums.map((option) => {
-    if (option.id !== undefined) return option
-    const at = free.findIndex((one) => one.value === option.value)
+interface Option {
+  id?: number
+  value: string
+  parent_id?: number | null
+  request_id?: string
+  parent_request_id?: string
+}
+
+function withIds<T extends Option>(
+  asked: readonly T[],
+  existing: readonly { id: number; value: string; parent_id?: number | null }[],
+  isNested: boolean,
+): T[] {
+  const free = existing.filter((option) => !asked.some((one) => one.id === option.id))
+  /* The ids found so far for the options a child names by their `request_id`. */
+  const named = new Map<string, number>()
+  return asked.map((option) => {
+    const parent =
+      option.parent_request_id === undefined
+        ? (option.parent_id ?? null)
+        : (named.get(option.parent_request_id) ?? Number.NaN)
+    const at =
+      option.id === undefined
+        ? free.findIndex((one) => one.value === option.value && (!isNested || (one.parent_id ?? null) === parent))
+        : -1
     const [same] = at < 0 ? [] : free.splice(at, 1)
-    return same ? { ...option, id: same.id } : option
+    const kept = same ? { ...option, id: same.id } : option
+    if (kept.request_id !== undefined && kept.id !== undefined) named.set(kept.request_id, kept.id)
+    return kept
   })
-  return { ...change, enums }
+}
+
+function keepIds(change: Change, field: Pick<Field, 'enums' | 'nested'> | null | undefined): Change {
+  const { enums, nested } = change
+  return {
+    ...change,
+    ...(enums && { enums: withIds(enums, field?.enums ?? [], false) }),
+    ...(nested && { nested: withIds(nested, field?.nested ?? [], true) }),
+  }
 }
 
 /* amo writes new options one by one, about 13 ms each, and its gateway gives up after 20 s with a part of them written.
@@ -382,18 +422,39 @@ function refuseTooManyOptions(operation: string, fields: readonly Listed[]): voi
     throw new AmoError('invalid', { operation, faults: [{ path: 'enums', code: 'too_many', max: MOST_NEW_OPTIONS }] })
 }
 
-/* amo answers 200 and keeps something else for these: the currency of a field that has none, a reminder of what is no
-   birthday, stages of a tariff it does not have. */
-const unkept = (field: FieldDefinition, asked: Change): string[] => [
-  ...(asked.required_statuses && pairs(field.required_statuses) !== pairs(asked.required_statuses)
-    ? ['required_statuses']
-    : []),
-  ...(asked.hidden_statuses && stages(field.hidden_statuses) !== stages(asked.hidden_statuses)
-    ? ['hidden_statuses']
-    : []),
-  ...(asked.remind && field.remind !== asked.remind ? ['remind'] : []),
-  ...(asked.currency && field.currency !== asked.currency ? ['currency'] : []),
-]
+const texts = (options: readonly { value: string }[] | null | undefined) =>
+  JSON.stringify(sorted((options ?? []).map(({ value }) => value)))
+const links = (
+  chained:
+    | readonly { title?: string | null; catalog_id: number; parent_catalog_id?: number | null }[]
+    | null
+    | undefined,
+) => JSON.stringify((chained ?? []).map((one) => [one.title ?? null, one.catalog_id, one.parent_catalog_id ?? null]))
+
+/* amo answers 200 and keeps something else, or nothing, of what a field of this kind does not have: the currency of a text,
+   a reminder of what is no birthday, stages of a tariff it does not have. */
+function unkept(field: FieldDefinition, asked: Change & { code?: string }): string[] {
+  const same = (key: 'name' | 'sort' | 'code' | 'group_id' | 'is_api_only' | 'is_visible') =>
+    asked[key] === undefined || field[key] === asked[key]
+  const isKept = {
+    name: same('name'),
+    sort: same('sort'),
+    code: same('code'),
+    group_id: same('group_id'),
+    is_api_only: same('is_api_only'),
+    is_visible: same('is_visible'),
+    remind: asked.remind === undefined || field.remind === asked.remind,
+    currency: asked.currency === undefined || field.currency === asked.currency,
+    tracking_callback: asked.tracking_callback === undefined || field.tracking_callback === asked.tracking_callback,
+    search_in: asked.search_in === undefined || String(field.search_in) === String(asked.search_in),
+    enums: !asked.enums || texts(field.enums) === texts(asked.enums),
+    nested: !asked.nested || texts(field.nested) === texts(asked.nested),
+    chained_lists: !asked.chained_lists || links(field.chained_lists) === links(asked.chained_lists),
+    required_statuses: !asked.required_statuses || pairs(field.required_statuses) === pairs(asked.required_statuses),
+    hidden_statuses: !asked.hidden_statuses || stages(field.hidden_statuses) === stages(asked.hidden_statuses),
+  }
+  return Object.entries(isKept).flatMap(([key, holds]) => (holds ? [] : [key]))
+}
 
 function refuseUnkept(operation: string, faults: Fault[]): void {
   if (faults.length > 0) throw new AmoError('unknown_outcome', { operation, faults })
@@ -402,6 +463,33 @@ function refuseUnkept(operation: string, faults: Fault[]): void {
 export function createCustomFields(transport: Transport, directory: Directory, of: FieldsOf): CustomFields {
   const place = placeOf(of)
   const forget = () => directory.forget('fields', of)
+
+  /* What amo takes with a 200 and does otherwise than asked is refused before it is sent. */
+  async function refuseIgnored(operation: string, writes: readonly Change[], isBatch: boolean): Promise<void> {
+    const at = (index: number) => (isBatch ? `${index}.` : '')
+    /* A field of a list keeps neither. */
+    const faults: Fault[] =
+      typeof of === 'object'
+        ? writes.flatMap((write, index) =>
+            (['required_statuses', 'group_id'] as const)
+              .filter((key) => write[key] !== undefined)
+              .map((key) => ({ path: `${at(index)}${key}`, code: 'not_for_lists' })),
+          )
+        : []
+    /* For the closed stages amo keeps the main pipeline, whichever is named. */
+    const closed = writes.flatMap((write, index) =>
+      (write.hidden_statuses ?? []).flatMap(({ pipeline_id, status_id }, spot) =>
+        (status_id === 142 || status_id === 143) && pipeline_id !== undefined
+          ? [{ pipeline_id, path: `${at(index)}hidden_statuses.${spot}.pipeline_id` }]
+          : [],
+      ),
+    )
+    if (closed.length > 0) {
+      const main = (await directory.pipelines()).find((pipeline) => pipeline.is_main)?.id
+      for (const { pipeline_id, path } of closed) if (pipeline_id !== main) faults.push({ path, code: 'not_main' })
+    }
+    if (faults.length > 0) throw new AmoError('invalid', { operation, faults })
+  }
 
   const listRequest = ({ type, order, limit }: FieldListOptions = {}): ListRequest<FieldDefinition> => ({
     operation: place.list.operation,
@@ -418,7 +506,7 @@ export function createCustomFields(transport: Transport, directory: Directory, o
   const get = async (fieldId: number): Promise<FieldDefinition | null> => {
     const { operation, path } = place.get(fieldId)
     checkId(operation, fieldId)
-    return getOne(transport, operation, definitionShape, { path })
+    return getNamed(transport, operation, definitionShape, { path })
   }
 
   const patch = (fieldId: number, body: object): Promise<FieldDefinition> => {
@@ -436,6 +524,7 @@ export function createCustomFields(transport: Transport, directory: Directory, o
     const { operation, path } = place.add
     const asked = checked(operation, z.array(fieldInput), inputs)
     refuseTooManyOptions(operation, asked)
+    await refuseIgnored(operation, asked, asked.length > 1)
     try {
       const made = await writeMany(transport, operation, {
         key: 'custom_fields',
@@ -443,17 +532,28 @@ export function createCustomFields(transport: Transport, directory: Directory, o
         shape: definitionShape,
         body: asked.map((input) => wire(input)),
       })
-      const faults: Fault[] = []
-      for (const [index, field] of made.entries()) {
-        const hidden = asked[index]?.hidden_statuses
-        if (!hidden?.length) continue
-        // oxlint-disable-next-line no-await-in-loop -- one after another, as the budget would have them anyway
-        made[index] = await hide(field.id, hidden)
-        if (stages(made[index]?.hidden_statuses) !== stages(hidden))
-          faults.push({ path: `${index}.hidden_statuses`, code: 'not_kept' })
+      const finish = async () => {
+        for (const [index, field] of made.entries()) {
+          const hidden = asked[index]?.hidden_statuses
+          // oxlint-disable-next-line no-await-in-loop -- one after another, as the budget would have them anyway
+          if (hidden?.length) made[index] = await hide(field.id, hidden)
+        }
+        refuseUnkept(
+          operation,
+          made.flatMap((field, index) => {
+            const { hidden_statuses, ...wanted } = asked[index]!
+            /* A creation names no hidden stages: none asked, none to look for. */
+            const all = hidden_statuses?.length ? { ...wanted, hidden_statuses } : wanted
+            return unkept(field, all).map((what) => ({ path: `${index}.${what}`, code: 'not_kept' }))
+          }),
+        )
+        return made
       }
-      refuseUnkept(operation, faults)
-      return made
+      return await afterWrite(
+        operation,
+        finish,
+        made.map((field) => field.id),
+      )
     } finally {
       await forget()
     }
@@ -464,21 +564,25 @@ export function createCustomFields(transport: Transport, directory: Directory, o
     checkId(operation, fieldId)
     let asked: Change = checked(operation, fieldChange, change)
     if (saysNothing(asked)) return null
-    if (needsIds(asked)) asked = keepIds(asked, (await get(fieldId))?.enums)
+    if (needsIds(asked)) asked = keepIds(asked, await get(fieldId))
     refuseTooManyOptions(operation, [asked])
+    await refuseIgnored(operation, [asked], false)
     const rest = wire(asked)
     try {
-      let field: FieldDefinition | undefined
-      if (Object.keys(rest).length > 0) field = await patch(fieldId, rest)
-      /* A closed stage that leaves the list takes the others with it; the same write once more keeps them. */
-      if (asked.required_statuses && field && unkept(field, rest).includes('required_statuses'))
-        field = await patch(fieldId, { required_statuses: asked.required_statuses })
-      if (asked.hidden_statuses) field = await hide(fieldId, asked.hidden_statuses)
-      refuseUnkept(
-        operation,
-        unkept(field!, asked).map((path) => ({ path, code: 'not_kept' })),
-      )
-      return field!
+      const first = Object.keys(rest).length > 0 ? await patch(fieldId, rest) : undefined
+      const finish = async () => {
+        let field = first
+        /* A closed stage that leaves the list takes the others with it; the same write once more keeps them. */
+        if (asked.required_statuses && field && unkept(field, rest).includes('required_statuses'))
+          field = await patch(fieldId, { required_statuses: asked.required_statuses })
+        if (asked.hidden_statuses) field = await hide(fieldId, asked.hidden_statuses)
+        refuseUnkept(
+          operation,
+          unkept(field!, asked).map((path) => ({ path, code: 'not_kept' })),
+        )
+        return field!
+      }
+      return await (first ? afterWrite(operation, finish, [fieldId]) : finish())
     } finally {
       await forget()
     }
@@ -521,10 +625,11 @@ export function createCustomFields(transport: Transport, directory: Directory, o
     const known = needsName || list.some(needsIds) ? await byId() : new Map<number, FieldDefinition>()
     const asked = list.map(({ id: fieldId, ...change }) => {
       const field = known.get(fieldId)
-      const kept = keepIds(change, field?.enums)
+      const kept = keepIds(change, field)
       return { ...kept, id: fieldId, ...(needsName && { name: kept.name ?? field?.name }) }
     })
     refuseTooManyOptions(operation, asked)
+    await refuseIgnored(operation, asked, asked.length > 1)
     const answers = new Map<number, FieldDefinition>()
     const body = asked.map((change) => wire(change))
     try {
@@ -534,35 +639,43 @@ export function createCustomFields(transport: Transport, directory: Directory, o
         body,
         isWhole: true,
       })
-      const again = asked.filter((change) => {
-        const field = answers.get(change.id)
-        return field && change.required_statuses && unkept(field, change).includes('required_statuses')
-      })
-      if (again.length > 0) {
-        const second = await patchMany(
-          again.map(({ id: fieldId, required_statuses }) => ({ id: fieldId, required_statuses })),
-        )
-        for (const field of second) answers.set(field.id, field)
-      }
-      for (const [index, change] of asked.entries()) {
-        if (!change.hidden_statuses || told[index]?.outcome === 'missing') continue
-        try {
-          // oxlint-disable-next-line no-await-in-loop -- one after another, as the budget would have them anyway
-          answers.set(change.id, await hide(change.id, change.hidden_statuses))
-          told[index] = { id: change.id, outcome: 'written', updated_at: null }
-        } catch (error) {
-          if (!isAmoError(error, 'not_found')) throw error
-          told[index] = { id: change.id, outcome: 'missing', updated_at: null }
-        }
-      }
-      refuseUnkept(
-        operation,
-        asked.flatMap((change, index) => {
+      const finish = async () => {
+        const again = asked.filter((change) => {
           const field = answers.get(change.id)
-          return field ? unkept(field, change).map((what) => ({ path: `${index}.${what}`, code: 'not_kept' })) : []
-        }),
-      )
-      return told
+          return field && change.required_statuses && unkept(field, change).includes('required_statuses')
+        })
+        if (again.length > 0) {
+          const second = await patchMany(
+            again.map(({ id: fieldId, required_statuses }) => ({ id: fieldId, required_statuses })),
+          )
+          for (const field of second) answers.set(field.id, field)
+        }
+        for (const [index, change] of asked.entries()) {
+          if (!change.hidden_statuses || told[index]?.outcome === 'missing') continue
+          try {
+            // oxlint-disable-next-line no-await-in-loop -- one after another, as the budget would have them anyway
+            answers.set(change.id, await hide(change.id, change.hidden_statuses))
+            told[index] = { id: change.id, outcome: 'written', updated_at: null }
+          } catch (error) {
+            if (!isAmoError(error, 'not_found')) throw error
+            told[index] = { id: change.id, outcome: 'missing', updated_at: null }
+          }
+        }
+        /* The answer of a batch tells the group of before. */
+        const now = asked.some((change) => change.group_id !== undefined) ? await byId() : undefined
+        refuseUnkept(
+          operation,
+          asked.flatMap((change, index) => {
+            const field = answers.get(change.id)
+            if (!field) return []
+            const read = now ? { ...field, group_id: now.get(change.id)?.group_id } : field
+            return unkept(read, change).map((what) => ({ path: `${index}.${what}`, code: 'not_kept' }))
+          }),
+        )
+        return told
+      }
+      const written = told.flatMap((one) => (one.outcome === 'written' ? [one.id] : []))
+      return await (written.length > 0 ? afterWrite(operation, finish, written) : finish())
     } finally {
       await forget()
     }
@@ -611,16 +724,27 @@ function createGroups(transport: Transport, directory: Directory, of: FieldsOf):
     return { entity_type: of, id: checked(operation, z.object({ id: groupId }), { id: group }).id }
   }
   const get = async (group: string): Promise<FieldGroup | null> =>
-    getOne(transport, GET, groupShape, { path: pathOf(GET, group) })
+    getNamed(transport, GET, groupShape, { path: pathOf(GET, group) })
 
   /* A change of a group reaches the `group_id` of its fields only when a field is written: an empty write of each does that. */
   async function refresh(ids: readonly number[]): Promise<void> {
     await writeMany(transport, REFRESH, {
       key: 'custom_fields',
       path: pathOf(REFRESH),
-      shape: z.looseObject({ id }),
+      shape: softObject({ id }),
       body: ids.map((fieldId) => ({ id: fieldId })),
     })
+  }
+
+  /* Fields that still carry a group. */
+  async function carrying(group: string): Promise<number[]> {
+    const fields = await everyOf(transport, {
+      operation: 'GET /api/v4/{entity_type}/custom_fields',
+      key: 'custom_fields',
+      shape: softObject({ id, group_id: z.string().nullish() }),
+      parts: { path: pathOf(LIST) },
+    })
+    return fields.filter((field) => field.group_id === group).map((field) => field.id)
   }
 
   async function createMany(inputs: readonly FieldGroupInput[]): Promise<FieldGroup[]> {
@@ -662,7 +786,8 @@ function createGroups(transport: Transport, directory: Directory, of: FieldsOf):
       try {
         const answer = await writeOne(transport, EDIT, groupShape, { path, body })
         if (!body.fields) return answer
-        await refresh([...new Set([...body.fields, ...before])])
+        const touched = [...new Set([...body.fields, ...before])]
+        await afterWrite(EDIT, () => refresh(touched), [group])
         return { ...answer, fields: body.fields }
       } finally {
         await forget()
@@ -670,11 +795,13 @@ function createGroups(transport: Transport, directory: Directory, of: FieldsOf):
     },
     async remove(group) {
       const path = pathOf(REMOVE, group)
-      const before = (await get(group))?.fields ?? []
+      const known = await get(group)
       try {
         const removed = await removeOne(transport, REMOVE, { path })
-        /* amo leaves the `group_id` of a removed group on its fields. */
-        if (removed && before.length > 0) await refresh(before)
+        /* amo leaves the `group_id` of a removed group on its fields. Who sends a removal again after a failure finds the
+           group gone, and those who still carry it. */
+        const left = removed && known ? (known.fields ?? []) : await carrying(group)
+        if (left.length > 0) await (removed ? afterWrite(REMOVE, () => refresh(left), [group]) : refresh(left))
         return removed
       } finally {
         await forget()

@@ -1,8 +1,9 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import { AmoError, isAmoError } from '../errors.ts'
 import { checkId } from '../requests.ts'
+import { extra, softObject } from '../shapes/soft.ts'
 import type { Transport } from '../transport.ts'
 import { hostOf } from './hosts.ts'
 
@@ -15,18 +16,18 @@ const PAGE = 100
 /* A thread of more than this many pages is a host that does not count them. */
 const PAGES = 500
 
-const address = z.looseObject({ email: z.string().nullish(), name: z.string().nullish() })
-const mailShape = z.looseObject({
+const address = softObject({ email: z.string().nullish(), name: z.string().nullish() })
+const mailShape = softObject({
   id: z.int(),
   subject: z.string().nullish(),
   date: z.int().nullish(),
   /** `true`: sent from the account. */
   sent: z.boolean(),
-  unread: z.boolean().nullish(),
+  unread: extra(z.boolean().nullable()),
   /** HTML. */
   content: z.string().nullish(),
-  preview: z.string().nullish(),
-  attachments: z.array(z.looseObject({ name: z.string().nullish() })).nullish(),
+  preview: extra(z.string().nullable()),
+  attachments: extra(z.array(softObject({ name: z.string().nullish() })).nullable()),
   from: z.array(address).nullish(),
   to: z.array(address).nullish(),
   cc: z.array(address).nullish(),
@@ -43,6 +44,9 @@ export interface PageMail {
   /** Every letter of a thread (`params.thread_id` of a note of the type `amomail_message`), amo's order. */
   thread: (threadId: number) => Promise<MailThread>
 }
+
+const incomplete = (): AmoError =>
+  new AmoError('unavailable', { operation: THREAD, faults: [{ path: 'items', code: 'incomplete' }] })
 
 export function createPageMail(transport: Transport): PageMail {
   let account: Promise<number> | undefined
@@ -65,11 +69,15 @@ export function createPageMail(transport: Transport): PageMail {
         for (let page = 1; page <= PAGES; page += 1) {
           // oxlint-disable-next-line no-await-in-loop -- one page after the other
           const answer = await host.send(THREAD, { path, query: { limit: PAGE, page } })
-          if (answer.body === null) break
+          if (answer.body === null) {
+            if (letters.size > 0) throw incomplete()
+            break
+          }
           const { items, total } = readBody(threadShape, THREAD, answer)
           const before = letters.size
           for (const letter of items) letters.set(letter.id, letter)
-          if (items.length === 0 || letters.size >= total) break
+          if (letters.size >= total) break
+          if (items.length === 0) throw incomplete()
           /* A page that brings nothing new: the host passes over `page`, and the rest cannot be had. */
           if (letters.size === before) {
             throw new AmoError('unavailable', { operation: THREAD, faults: [{ path: 'items', code: 'same_page' }] })
@@ -77,7 +85,9 @@ export function createPageMail(transport: Transport): PageMail {
         }
       } catch (error) {
         if (!isAmoError(error)) throw error
-        if (error.kind === 'forbidden' && !error.scopes) return { state: 'closed' }
+        /* 401 means the key, whatever the client makes of it. */
+        if (error.status === 403 && error.faults.some(({ code }) => code === 'access_denied'))
+          return { state: 'closed' }
         if (error.kind === 'not_found' || error.status === 410) return { state: 'gone' }
         throw error
       }

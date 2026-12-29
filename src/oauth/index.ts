@@ -1,8 +1,8 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import { createBudget } from '../budget.ts'
-import { isAmoError } from '../errors.ts'
+import { AmoError, isAmoError } from '../errors.ts'
 import { claimsOf } from '../key.ts'
 import { checked, writeOne } from '../requests.ts'
 import { type AmoFetch, createTransport, type Observation } from '../transport.ts'
@@ -61,12 +61,13 @@ export interface OAuth {
   exchangeCode: (origin: string, code: string) => Promise<KeyPair>
   /**
    * New keys for a refresh key. **The former access key dies at once**, for every program that holds it. An answer that got
-   * lost is asked for again: until the new refresh key has been exchanged itself, amo takes the former one once more.
+   * lost is asked for again: for half an hour, and until the new refresh key has been exchanged itself, amo takes the former
+   * one once more.
    * `deathOf(error)` tells a key that is dead from every other failure. `createTokens` minds all this.
    */
   refresh: (origin: string, refreshToken: string) => Promise<KeyPair>
-  /** Where the account lives now, asked by the refresh key, which is not spent; `null`: amo does not know the key any more, or
-   *  the access key does not say whom to ask. */
+  /** Where the account lives now, asked by the refresh key, which is not spent. `null`: amo does not know the key any more.
+   *  `unavailable` also when the access key does not say whom to ask: that is no word about the refresh key. */
   addressOf: (pair: Pick<KeyPair, 'access_token' | 'refresh_token'>) => Promise<string | null>
   /** The query of a removal hook, `null` when its signature is not amo's. **It comes also some seconds after a new
    *  installation, for the former one**: try the keys you hold before you believe it. */
@@ -131,7 +132,7 @@ export function createOAuth(options: OAuthOptions): OAuth {
     refresh: (origin, refresh_token) => exchange(origin, { grant_type: 'refresh_token', refresh_token }, true),
     async addressOf({ access_token, refresh_token }) {
       const host = claims.safeParse(claimsOf(access_token)).data?.api_domain
-      if (!host) return null
+      if (!host) throw new AmoError('unavailable', { operation: ADDRESS, reason: 'no host in the access key' })
       try {
         const answered = await at(`https://${host}`, { 'x-refresh-token': refresh_token }).send(ADDRESS)
         return `https://${readBody(address, ADDRESS, answered).domain}`
@@ -156,6 +157,7 @@ export {
   createMemoryStore,
   createTokens,
   type KeyStore,
+  type LockedKeys,
   type OAuthTokens,
   type StoredKeys,
   type TokensOptions,

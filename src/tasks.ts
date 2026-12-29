@@ -1,6 +1,4 @@
-import { setTimeout as sleep } from 'node:timers/promises'
-
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from './answers.ts'
 import { bounded, pagesByIds } from './by-ids.ts'
@@ -9,7 +7,8 @@ import type { WriteOptions } from './fields.ts'
 import { Draft, seconds, TASK_LIMIT } from './inputs.ts'
 import { inRange, type Page, pagesOf, rangeQuery, type TimeRange } from './pages.ts'
 import { type Changed, changeMany, checkId, getOne, saysNothing, writeMany, writeOne } from './requests.ts'
-import { type Task, taskShape } from './shapes.ts'
+import { type Task, taskShape } from './shapes/task.ts'
+import { sleep } from './time.ts'
 import type { Transport } from './transport.ts'
 
 /* TASKS. A task may hang on a card or on nothing. There is no official way to delete one (`/private`). */
@@ -51,8 +50,10 @@ const changeable = { ...common, updated_at: seconds }
 const taskChange = z.strictObject(changeable).partial()
 const changeWithId = z.strictObject(changeable).partial().extend({ id })
 
-export type TaskInput = z.input<typeof taskInput>
-export type TaskChange = z.input<typeof taskChange>
+/* The card of a task is named by both its halves or by neither: `check` says so to whoever is not held by the types. */
+type TaskCard = { entity_type: TaskEntity; entity_id: number } | { entity_type?: never; entity_id?: never }
+export type TaskInput = Omit<z.input<typeof taskInput>, keyof TaskCard> & TaskCard
+export type TaskChange = Omit<z.input<typeof taskChange>, keyof TaskCard> & TaskCard
 
 export interface TaskOptions {
   /** More than 250 are asked in parts when the order is by id, else `too_many`. */
@@ -63,10 +64,10 @@ export interface TaskOptions {
   is_completed?: boolean
   /** **For a person who is not in the account amo ignores the filter and gives everybody's tasks**: the page fails
    *  (`filter_ignored`). */
-  responsible_user_id?: readonly number[]
+  responsible_user_id?: number | readonly number[]
   /** A type amo does not know refuses the whole request (`invalid` at `filter.task_type`). */
   task_type?: readonly number[]
-  created_by?: readonly number[]
+  created_by?: number | readonly number[]
   /** Seconds, both ends included. */
   updated?: TimeRange
   /** The term, seconds, both ends included. */
@@ -205,8 +206,10 @@ export function createTasks(transport: Transport): Tasks {
     order = 'id',
     direction = 'asc',
     limit,
-  }: TaskOptions) =>
-    pagesOf(transport, {
+  }: TaskOptions) => {
+    const responsible = responsible_user_id === undefined ? undefined : [responsible_user_id].flat()
+    const authors = created_by === undefined ? undefined : [created_by].flat()
+    return pagesOf(transport, {
       operation: LIST,
       key: 'tasks',
       shape: taskShape,
@@ -216,9 +219,9 @@ export function createTasks(transport: Transport): Tasks {
           'filter[entity_type]': entity_type,
           'filter[entity_id][]': entity_id,
           'filter[is_completed]': is_completed === undefined ? undefined : Number(is_completed),
-          'filter[responsible_user_id][]': responsible_user_id,
+          'filter[responsible_user_id][]': responsible,
           'filter[task_type][]': task_type,
-          'filter[created_by][]': created_by,
+          'filter[created_by][]': authors,
           ...rangeQuery(LIST, 'updated_at', bounded(updated)),
           ...rangeQuery(LIST, 'complete_till', bounded(complete_till)),
           [`order[${order}]`]: direction,
@@ -230,12 +233,13 @@ export function createTasks(transport: Transport): Tasks {
         (entity_type === undefined || task.entity_type === entity_type) &&
         (entity_id?.includes(task.entity_id ?? 0) ?? true) &&
         (is_completed ?? task.is_completed) === task.is_completed &&
-        (responsible_user_id?.includes(task.responsible_user_id) ?? true) &&
+        (responsible?.includes(task.responsible_user_id) ?? true) &&
         (task_type?.includes(task.task_type_id ?? 0) ?? true) &&
-        (created_by?.includes(task.created_by ?? -1) ?? true) &&
+        (authors?.includes(task.created_by ?? -1) ?? true) &&
         inRange(task.updated_at, updated, slack) &&
         inRange(task.complete_till, complete_till, slack),
     })
+  }
 
   return {
     async get(taskId) {

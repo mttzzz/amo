@@ -1,9 +1,10 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody, readList } from '../answers.ts'
 import { AmoError } from '../errors.ts'
 import type { Page } from '../pages.ts'
 import { checked } from '../requests.ts'
+import { softObject } from '../shapes/soft.ts'
 import type { Parts, Scalar, Transport } from '../transport.ts'
 import { OLD_ROWS, type OldList, type OldRows } from './old-rows.ts'
 
@@ -20,7 +21,8 @@ interface Since {
   /** Only what was changed at this second or later (seconds, `updated_at`). */
   modifiedSince?: number
   id?: readonly number[]
-  responsible_user_id?: number
+  /** A person or several: a row of any of them. */
+  responsible_user_id?: number | readonly number[]
 }
 
 export interface OldFilters {
@@ -45,7 +47,15 @@ const ids = z.array(id).readonly().optional()
 const since = {
   modifiedSince: z.int().positive().max(99_999_999_999).optional(),
   id: ids,
-  responsible_user_id: z.int().nonnegative().optional(),
+  responsible_user_id: z
+    .union([
+      z
+        .int()
+        .nonnegative()
+        .transform((one) => [one]),
+      z.array(z.int().nonnegative()).readonly(),
+    ])
+    .optional(),
 }
 const card = z.enum(['leads', 'contacts', 'companies'])
 const OPTIONS = {
@@ -67,7 +77,7 @@ const passesOver = (what: OldList, only: readonly number[] | undefined): boolean
   only !== undefined && (what === 'contacts' || what === 'companies')
 
 /* The order the walk stands on. */
-const placed = z.looseObject({ id, updated_at: z.int() })
+const placed = softObject({ id, updated_at: z.int() })
 
 interface Asked {
   query: NonNullable<Parts['query']>
@@ -106,7 +116,7 @@ function asked(what: OldList, options: unknown): Asked | null {
   }
   const wanted: Record<string, Scalar | readonly Scalar[] | undefined> = {
     'id[]': only,
-    responsible_user_id,
+    'responsible_user_id[]': responsible_user_id,
     query,
     'status[]': status_id,
     'element_id[]': element_id,
@@ -121,9 +131,9 @@ function asked(what: OldList, options: unknown): Asked | null {
       among(only, row.id) &&
       among(status_id, row.status_id) &&
       among(element_id, row.element_id) &&
-      (responsible_user_id === undefined || row.responsible_user_id === responsible_user_id) &&
+      among(responsible_user_id, row.responsible_user_id) &&
       (is_completed === undefined || row.is_completed === is_completed) &&
-      (type === undefined || what !== 'notes' || row.element_type === NUMBERS[type]),
+      (type === undefined || (what !== 'notes' && what !== 'tasks') || row.element_type === NUMBERS[type]),
   }
 }
 
@@ -137,13 +147,14 @@ export function createOldLists(transport: Transport): OldLists {
       new AmoError('unavailable', { operation, faults: [{ path: '_embedded.items', code }] })
     const { isDeaf, modifiedSince } = request
     let from = isDeaf ? undefined : modifiedSince
-    let last: { id: number; updated_at: number } | undefined
-    /* Rows taken whose `updated_at` is `from`. */
-    let taken = 0
+    /* The rows taken whose `updated_at` is `from`, the offset within that second, the first row of the page before. */
+    const seen = new Set<number>()
+    let offset = 0
+    let first: number | undefined
     for (;;) {
       const named = from === undefined ? undefined : from - (LATER_THAN.has(what) ? 1 : 0)
       const headers = named === undefined ? undefined : { 'if-modified-since': new Date(named * 1000).toUTCString() }
-      const query = { ...request.query, limit_rows: PAGE, limit_offset: Math.max(0, taken - OVERLAP) }
+      const query = { ...request.query, limit_rows: PAGE, limit_offset: offset }
       // oxlint-disable-next-line no-await-in-loop -- the next page is asked for when the caller has taken this one
       const answer = await transport.send(operation, { query, headers })
       /* The old API names its list `items` for every kind. */
@@ -162,12 +173,20 @@ export function createOldLists(transport: Transport): OldLists {
       if (!isOrdered) throw failed('unordered')
       const earliest = from ?? 0
       if (rows.some(({ at }) => at.updated_at < earliest)) throw failed('filter_ignored')
-      const fresh = rows.filter(
-        ({ at }) => !last || at.updated_at > last.updated_at || (at.updated_at === last.updated_at && at.id > last.id),
-      )
+      const isSeen = (at: { id: number; updated_at: number }): boolean => at.updated_at === from && seen.has(at.id)
+      /* A page that starts past what was taken: rows have left this second and others moved up past the offset. */
+      if (offset > 0 && !isSeen(rows[0]!.at)) {
+        offset = 0
+        continue
+      }
+      const fresh = rows.filter(({ at }) => !isSeen(at))
+      const isSame = rows[0]!.at.id === first
+      first = rows[0]!.at.id
       if (fresh.length === 0) {
         if (elements.length < PAGE) return
-        throw failed('same_page')
+        if (isSame) throw failed('same_page')
+        offset += elements.length - OVERLAP
+        continue
       }
       const read = fresh.map(({ element }) => ({ element, item: shape.safeParse(element).data }))
       const rejected = read.filter(({ item }) => item === undefined).map(({ element }) => element)
@@ -179,10 +198,11 @@ export function createOldLists(transport: Transport): OldLists {
       if (wanted.length > 0 || rejected.length > 0) yield { items: wanted, rejected }
       /* A page may come a little short although there is more; one at most half full is the last. */
       if (isDeaf || elements.length <= PAGE / 2) return
-      last = fresh.at(-1)?.at
-      const second = last?.updated_at
-      taken = fresh.filter(({ at }) => at.updated_at === second).length + (second === from ? taken : 0)
+      const second = fresh.at(-1)!.at.updated_at
+      if (second !== from) seen.clear()
+      for (const { at } of fresh) if (at.updated_at === second) seen.add(at.id)
       from = second
+      offset = Math.max(0, seen.size - OVERLAP)
     }
   }
 

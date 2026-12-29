@@ -268,6 +268,33 @@ const enumsOf = (world: World, type: string, given: unknown): CustomField['enums
   }))
 }
 
+const chainsOf = (given: unknown[]) =>
+  (given as { title?: string; catalog_id: number; parent_catalog_id?: number }[]).map((chain) => ({
+    title: chain.title ?? null,
+    catalog_id: chain.catalog_id,
+    parent_catalog_id: chain.parent_catalog_id ?? null,
+  }))
+
+/* The tree of a category: an option without an id is a new one, a child names a new parent by its `request_id`. */
+function nestedOf(world: World, given: unknown[]): CustomField['nested'] {
+  const named = new Map<string, number>()
+  type Given = {
+    id?: number
+    value: string
+    sort?: number
+    parent_id?: number | null
+    request_id?: string
+    parent_request_id?: string
+  }
+  return (given as Given[]).map((option, index) => {
+    const id = option.id ?? nextId(world, new Set())
+    if (option.request_id !== undefined) named.set(option.request_id, id)
+    const parent =
+      option.parent_request_id === undefined ? option.parent_id : (named.get(option.parent_request_id) ?? null)
+    return { id, parent_id: parent ?? null, value: kept(option.value), sort: option.sort ?? index + 1 }
+  })
+}
+
 function created(ctx: Ctx, place: Place, item: Record<string, unknown>): CustomField {
   const type = item.type as string
   const field: CustomField = {
@@ -278,24 +305,24 @@ function created(ctx: Ctx, place: Place, item: Record<string, unknown>): CustomF
     sort: item.sort === undefined ? 500 : Number(item.sort),
     is_api_only: type === 'tracking_data' || item.is_api_only === true,
     is_predefined: false,
-    group_id: type === 'tracking_data' ? 'statistic' : ((item.group_id as string | undefined) ?? null),
+    /* A field of a list keeps neither a group nor required stages, and amo says nothing of it. */
+    group_id:
+      type === 'tracking_data'
+        ? 'statistic'
+        : place.kind === 'catalogs'
+          ? null
+          : ((item.group_id as string | undefined) ?? null),
     settings: null,
     remind: type === 'birthday' ? ((item.remind as string | undefined) ?? 'never') : null,
     enums: enumsOf(ctx.world, type, item.enums),
-    required_statuses: (item.required_statuses as CustomField['required_statuses'] | undefined) ?? [],
+    required_statuses:
+      place.kind === 'catalogs' ? [] : ((item.required_statuses as CustomField['required_statuses'] | undefined) ?? []),
     /* A creation drops them. */
     hidden_statuses: [],
     entity_type: place.kind,
     ...(type === 'tracking_data' && { tracking_callback: (item.tracking_callback as string | undefined) ?? null }),
-    ...(type === 'chained_list' && {
-      chained_lists: (item.chained_lists as { title?: string; catalog_id: number; parent_catalog_id?: number }[]).map(
-        (chain) => ({
-          title: chain.title ?? null,
-          catalog_id: chain.catalog_id,
-          parent_catalog_id: chain.parent_catalog_id ?? null,
-        }),
-      ),
-    }),
+    ...(type === 'chained_list' && { chained_lists: chainsOf(item.chained_lists as unknown[]) }),
+    ...(type === 'category' && Array.isArray(item.nested) && { nested: nestedOf(ctx.world, item.nested) }),
     ...(place.kind === 'catalogs' && {
       catalog_id: place.catalog,
       is_visible: item.is_visible !== false,
@@ -463,6 +490,12 @@ function checkChange(ctx: Ctx, place: Place, field: CustomField, item: Record<st
   if (code !== undefined && code !== null)
     errors.push({ code: 'OnlyNull', path: 'code', detail: 'This value should be null.' })
   if (name === undefined && field.name === '') fail(errors, 'FieldMissing', 'name')
+  /* Where a linked field looks is said once. */
+  const { search_in } = item
+  if (search_in !== undefined && field.type === 'linked_entity' && search_in !== field.search_in) {
+    const detail = `This value should be equal to "${field.search_in}".`
+    errors.push({ code: 'NotEqual', path: 'search_in', detail })
+  }
   if (enums === null) {
     fail(errors, 'NotNullable', 'enums')
     errors.push({ code: 'NotBlank', path: 'enums', detail: 'This value should not be blank.' })
@@ -499,13 +532,18 @@ function change(
   if (field.type === 'birthday' && typeof item.remind === 'string') field.remind = item.remind
   if (field.type === 'tracking_data' && typeof item.tracking_callback === 'string')
     field.tracking_callback = item.tracking_callback
-  if (Array.isArray(item.required_statuses))
+  if (field.type === 'chained_list' && Array.isArray(item.chained_lists))
+    field.chained_lists = chainsOf(item.chained_lists)
+  if (field.type === 'category' && Array.isArray(item.nested)) field.nested = nestedOf(world, item.nested)
+  /* A field of a list keeps no required stages. */
+  if (place.kind !== 'catalogs' && Array.isArray(item.required_statuses))
     field.required_statuses = required(
       world,
       field.required_statuses,
       item.required_statuses as CustomField['required_statuses'],
     )
-  if (Array.isArray(item.enums)) {
+  /* A field of another kind has no options: what is given is passed over. */
+  if (Array.isArray(item.enums) && OPTION_TYPES.includes(field.type)) {
     const before = replaceOptions(world, place, field, item.enums as Record<string, unknown>[])
     const now = field.enums ?? []
     /* A removed option leaves a gap in amo's list, and the answer comes as an object. */

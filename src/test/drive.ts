@@ -56,17 +56,6 @@ const conflict = (detail: string) => driveFault(409, 'ErrRequestConflict', 206, 
 const broken = () =>
   driveFault(500, 'ErrInternalServer', 101, 'Our team are probably already working on the elimination of the problem')
 
-/** What a key without the right `files` hears: Drive 401, the card files of the API 403. */
-export function refusedScope(path: string, key: string | undefined): Reply | undefined {
-  const scopes = key === undefined ? [] : keyScopes(key)
-  const lacks = scopes !== undefined && !scopes.includes('files')
-  if (path.startsWith('/v1.0/')) {
-    const detail = 'An access token is required to request this resource'
-    return lacks ? driveFault(401, 'ErrOAuth2Exception', 200, detail) : undefined
-  }
-  return lacks && /^\/api\/v4\/\w+\/\d+\/files$/.test(path) ? problem(403, 'Invalid scope') : undefined
-}
-
 /* THE ACCOUNT'S DRIVE. */
 
 /* The extension is what follows the last dot: `.hidden` has no name. */
@@ -139,6 +128,7 @@ export const createDrive = (seed: SeedDrive | undefined): Drive => ({
   max_file_size: seed?.max_file_size ?? 314_572_800,
   max_part_size: seed?.max_part_size ?? 524_288,
   lastId: 0,
+  pageTokens: new Map(),
 })
 
 /** The files of a seed; `userId` is who has put them when the seed names nobody. */
@@ -158,6 +148,59 @@ export function seedFiles(drive: Drive, files: SeedFile[], now: number, userId: 
 }
 
 const mainOf = (file: DriveRecord) => file.versions.find((version) => version.uuid === file.main)!
+
+/* A token of amo's own page lives four hours. */
+const PAGE_TOKEN_S = 4 * 3600
+
+const usedBytes = (files: Iterable<DriveRecord>): number => {
+  let used = 0
+  // Of a file with versions only the main one counts, of the bin nothing.
+  for (const file of files) if (file.deleted_at === null) used += mainOf(file).content.byteLength
+  return used
+}
+
+/** `POST /ajax/v4/files/issue_token`: the token amo's page is given for Drive. It names the employee and no right. */
+export function issueToken(ctx: Ctx): Reply {
+  const { drive, account } = ctx.world
+  const exp = ctx.now + PAGE_TOKEN_S
+  const claims = { exp, account_id: account.id, user_id: account.current_user_id }
+  const coded = (part: object) => Buffer.from(JSON.stringify(part)).toString('base64url')
+  // Where a signature stands, a number of its own: no two are alike.
+  drive.lastId += 1
+  const token = `${coded({ typ: 'JWT' })}.${coded(claims)}.${drive.lastId}`
+  drive.pageTokens.set(token, exp)
+  return ok({ token })
+}
+
+/**
+ * Who is turned away before an address does anything. A key without the right `files` hears 401 of Drive and 403 of the card
+ * files of the API. An employee on amo's page lacks no right: Drive takes from him the token his page was given, in a header
+ * of its own and nowhere else, and holds him to the quota, which a key is not held to.
+ */
+export function refusedScope(
+  { world, path, now }: Ctx,
+  method: string,
+  token: string | undefined,
+  key: string | undefined,
+): Reply | undefined {
+  const scopes = key === undefined ? undefined : keyScopes(key)
+  const lacks = scopes !== undefined && !scopes.includes('files')
+  if (!path.startsWith('/v1.0/')) {
+    return lacks && /^\/api\/v4\/\w+\/\d+\/files$/.test(path) ? problem(403, 'Invalid scope') : undefined
+  }
+  const { drive } = world
+  const isRefused =
+    token === undefined
+      ? key === undefined || lacks || drive.pageTokens.has(key)
+      : (drive.pageTokens.get(token) ?? 0) <= now
+  if (isRefused) {
+    return driveFault(401, 'ErrOAuth2Exception', 200, 'An access token is required to request this resource')
+  }
+  const isFull = token !== undefined && usedBytes(drive.files.values()) > drive.limit
+  return isFull && method === 'POST' && path === '/v1.0/sessions'
+    ? driveFault(402, 'ErrPaymentRequired', 208, 'Upload limit exceeded')
+    : undefined
+}
 
 const typeOf = (mime: string) => ['image', 'video', 'audio'].find((type) => mime.startsWith(`${type}/`)) ?? 'file'
 
@@ -215,7 +258,9 @@ const living = (ctx: Ctx, uuid: string): DriveRecord | undefined => {
   return file?.deleted_at === null ? file : undefined
 }
 
-/* A uuid in capitals names the same file to Drive, to the links of the API and to an untying, but not to a tying. */
+/* A uuid in capitals names the same file to Drive, to the links of the API and to an untying. A tying in capitals ties
+   nothing here, as nearly always at amo: now and then amo ties it, and the tie then keeps that spelling, which a test puts
+   into `ties` itself. */
 const driveUuid = (ctx: Ctx) => (ctx.params[0] ?? '').toLowerCase()
 
 const keyUser = (world: World) => ({ id: world.account.current_user_id, type: 'internal' })
@@ -621,7 +666,9 @@ export function getCardFiles(ctx: Ctx): Reply {
   const limit = raw === null ? 50 : Math.min(Math.max(Number(raw) || 1, 1), 250)
   const before = Number((ctx.firstPage ? null : ctx.query.get('before_id')) ?? Number.POSITIVE_INFINITY)
   const ties = ctx.world.drive.ties
-    .filter((tie) => tie.entity === card.entity && tie.entity_id === card.id && living(ctx, tie.file_uuid))
+    .filter(
+      (tie) => tie.entity === card.entity && tie.entity_id === card.id && living(ctx, tie.file_uuid.toLowerCase()),
+    )
     .filter((tie) => tie.id < before)
     .toSorted((a, b) => b.id - a.id)
   if (ties.length === 0) return NO_CONTENT
@@ -692,14 +739,14 @@ export function detachFiles(ctx: Ctx): Reply {
   const gone = new Set(uuids.map((uuid) => uuid.toLowerCase()))
   const { drive } = ctx.world
   drive.ties = drive.ties.filter(
-    (tie) => !(tie.entity === card.entity && tie.entity_id === card.id && gone.has(tie.file_uuid)),
+    (tie) => !(tie.entity === card.entity && tie.entity_id === card.id && gone.has(tie.file_uuid.toLowerCase())),
   )
   return ACCEPTED
 }
 
 /** The cards of a file as the links of the API show them; none of a file in the bin. */
 function cardsOf(ctx: Ctx, uuid: string) {
-  if (!living(ctx, uuid)) return []
+  if (!living(ctx, uuid.toLowerCase())) return []
   return ctx.world.drive.ties.flatMap(({ file_uuid, entity, entity_id }) => {
     const card = entity === 'customers' ? undefined : ctx.world[entity].get(entity_id)
     if (file_uuid !== uuid || !card || card.is_deleted) return []
@@ -733,9 +780,15 @@ export function getManyFileLinks(ctx: Ctx): Reply {
   const uuids = ctx.query.getAll('uuid[]')
   if (uuids.length === 0 && !ctx.query.has('uuid')) return NO_CONTENT
   if (uuids.length > 200) return problem(400, 'Too much files provided')
-  const files = [...new Set(uuids.map((uuid) => uuid.toLowerCase()))].flatMap((file_uuid) => {
-    const entities = cardsOf(ctx, file_uuid)
-    return entities.length === 0 ? [] : [{ file_uuid, entities }]
-  })
+  // A row for each spelling the ties hold, in the order the files were asked for.
+  const held = [...new Set(ctx.world.drive.ties.map((tie) => tie.file_uuid))]
+  const files = [...new Set(uuids.map((uuid) => uuid.toLowerCase()))].flatMap((asked) =>
+    held
+      .filter((spelling) => spelling.toLowerCase() === asked)
+      .flatMap((file_uuid) => {
+        const entities = cardsOf(ctx, file_uuid)
+        return entities.length === 0 ? [] : [{ file_uuid, entities }]
+      }),
+  )
   return { status: 200, list: 'files', json: { _total_items: files.length, _embedded: { files } } }
 }

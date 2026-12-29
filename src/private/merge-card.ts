@@ -1,7 +1,8 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
-import { readBody, readList } from '../answers.ts'
 import { AmoError, isAmoError } from '../errors.ts'
+import { cardFiles } from '../files/cards.ts'
+import { softObject } from '../shapes/soft.ts'
 import type { Transport } from '../transport.ts'
 import { cardsById } from './cards.ts'
 
@@ -14,6 +15,9 @@ export type Mergeable = 'leads' | 'contacts' | 'companies'
 export interface CardSnapshot {
   id: number
   name: string | null
+  /** Of a contact, the parts amo keeps beside its name. */
+  first_name?: string | null | undefined
+  last_name?: string | null | undefined
   responsible_user_id: number
   price?: number | null | undefined
   status_id?: number | undefined
@@ -23,8 +27,11 @@ export interface CardSnapshot {
   fields: { field_id: number; field_type: string; values: Record<string, unknown>[] }[]
   tags: { id: number; name: string }[]
   contacts: number[]
+  /** The contact of a deal or a company that is its main one. */
+  main_contact?: number | undefined
   companies: number[]
   leads: number[]
+  customers: number[]
   elements: { id: number; catalog_id: number; quantity: number; price_id?: number | undefined }[]
   /** `null`: the key has no right `files`, and they are not looked after. */
   files: string[] | null
@@ -32,13 +39,15 @@ export interface CardSnapshot {
 
 const WITH: Readonly<Record<Mergeable, string>> = {
   leads: 'contacts,catalog_elements',
-  contacts: 'leads,catalog_elements',
-  companies: 'contacts,leads,catalog_elements',
+  contacts: 'leads,catalog_elements,customers',
+  companies: 'contacts,leads,catalog_elements,customers',
 }
-const linked = z.array(z.looseObject({ id: z.int() })).nullish()
-const cardShape = z.looseObject({
+const linked = z.array(softObject({ id: z.int(), is_main: z.boolean().optional() })).nullish()
+const cardShape = softObject({
   id: z.int().positive(),
   name: z.string().nullable(),
+  first_name: z.string().nullish(),
+  last_name: z.string().nullish(),
   responsible_user_id: z.int(),
   price: z.number().nullish(),
   status_id: z.int().optional(),
@@ -46,24 +55,26 @@ const cardShape = z.looseObject({
   loss_reason_id: z.int().nullish(),
   custom_fields_values: z
     .array(
-      z.looseObject({
+      softObject({
         field_id: z.int(),
         field_type: z.string(),
         is_computed: z.boolean().optional(),
+        is_masked: z.boolean().optional(),
         values: z.array(z.record(z.string(), z.unknown())),
       }),
     )
     .nullable(),
-  _embedded: z.looseObject({
-    tags: z.array(z.looseObject({ id: z.int(), name: z.string() })).nullish(),
+  _embedded: softObject({
+    tags: z.array(softObject({ id: z.int(), name: z.string() })).nullish(),
     contacts: linked,
     companies: linked,
     leads: linked,
+    customers: linked,
     catalog_elements: z
       .array(
-        z.looseObject({
+        softObject({
           id: z.int(),
-          metadata: z.looseObject({ catalog_id: z.int(), quantity: z.number(), price_id: z.int().nullish() }),
+          metadata: softObject({ catalog_id: z.int(), quantity: z.number(), price_id: z.int().nullish() }),
         }),
       )
       .nullish(),
@@ -84,38 +95,40 @@ function writable(value: Record<string, unknown>): Record<string, unknown> {
 }
 
 async function filesOf(transport: Transport, what: Mergeable, id: number): Promise<string[] | null> {
-  const operation = `GET /api/v4/${what}/{id}/files`
   try {
-    const answer = await transport.send(operation, { path: { id }, query: { limit: 250 } })
-    const shape = z.object({ file_uuid: z.string() })
-    const { elements } = readList('files', operation, answer)
-    return elements.map((element) => readBody(shape, operation, { ...answer, body: element }).file_uuid)
+    return (await cardFiles(transport, what, id).all()).map((file) => file.file_uuid)
   } catch (error) {
     if (isAmoError(error, 'forbidden') && error.scopes) return null
     throw error
   }
 }
 
-/** The cards in the order of the ids; one that is not there, or is of another kind, is `not_found`. */
+/** The cards in the order of the ids; one that is not there, or is of another kind, is `not_found`; one with a masked
+ *  value is `invalid`, for its stars would pass for the value. */
 export async function snapshots(
   transport: Transport,
   what: Mergeable,
   ids: readonly number[],
 ): Promise<CardSnapshot[]> {
+  const operation = `GET /api/v4/${what}`
   const cards = await cardsById(transport, what, ids, cardShape, { with: WITH[what] })
   const missing = ids.flatMap((id, place) => (cards.has(id) ? [] : [{ path: `ids.${place}`, code: 'not_found' }]))
-  if (missing.length > 0) {
-    throw new AmoError('not_found', { operation: `GET /api/v4/${what}`, faults: missing })
-  }
+  if (missing.length > 0) throw new AmoError('not_found', { operation, faults: missing })
   const taken: CardSnapshot[] = []
   for (const id of ids) {
-    const card = cards.get(id)
-    if (!card) continue
+    const card = cards.get(id)!
     const { _embedded: inside, custom_fields_values } = card
+    const masked = (custom_fields_values ?? []).filter((field) => field.is_masked)
+    if (masked.length > 0) {
+      const faults = masked.map((field) => ({ path: `fields.${field.field_id}`, code: 'masked' }))
+      throw new AmoError('invalid', { operation, faults })
+    }
     const idsOf = (list: z.infer<typeof linked>): number[] => [...new Set(list?.map((one) => one.id))]
     taken.push({
       id,
       name: card.name,
+      first_name: card.first_name,
+      last_name: card.last_name,
       responsible_user_id: card.responsible_user_id,
       price: card.price,
       status_id: card.status_id,
@@ -131,8 +144,10 @@ export async function snapshots(
         })),
       tags: (inside.tags ?? []).map((tag) => ({ id: tag.id, name: tag.name })),
       contacts: idsOf(inside.contacts),
+      main_contact: inside.contacts?.find((one) => one.is_main)?.id,
       companies: idsOf(inside.companies),
       leads: idsOf(inside.leads),
+      customers: idsOf(inside.customers),
       elements: (inside.catalog_elements ?? []).map(({ id: element, metadata }) => ({
         id: element,
         catalog_id: metadata.catalog_id,

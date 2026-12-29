@@ -9,6 +9,7 @@ import {
   fieldValue,
   fieldValues,
   phonesOf,
+  startOfDay,
 } from '../src/index.ts'
 import { type AmoServer, startAmo } from '../src/test/index.ts'
 
@@ -171,6 +172,26 @@ test('nothing is bent on its way: no day that is not, no rounded number, nothing
   expect(accepted).toEqual({ 501: 'я'.repeat(256) })
 })
 
+test.each([
+  ['2026-12-01', 'Europe/Moscow', '2026-11-30T21:00:00Z'],
+  /* Summer time begins on 29 March at 02:00 and ends on 25 October at 03:00. */
+  ['2026-03-29', 'Europe/Berlin', '2026-03-28T23:00:00Z'],
+  ['2026-03-30', 'Europe/Berlin', '2026-03-29T22:00:00Z'],
+  ['2026-10-25', 'Europe/Berlin', '2026-10-24T22:00:00Z'],
+  ['2026-10-26', 'Europe/Berlin', '2026-10-25T23:00:00Z'],
+  /* Clocks moved at midnight: the day begins at 01:00, or midnight comes twice and the first one counts. */
+  ['2026-03-08', 'America/Havana', '2026-03-08T05:00:00Z'],
+  ['2026-11-01', 'America/Havana', '2026-11-01T04:00:00Z'],
+  ['2026-09-06', 'America/Santiago', '2026-09-06T04:00:00Z'],
+  ['2026-04-05', 'America/Santiago', '2026-04-05T04:00:00Z'],
+])('%s begins in %s at %s', (day, zone, at) => {
+  expect(startOfDay(day, zone)).toBe(Date.parse(at) / 1000)
+})
+
+test('a day that there is not has no beginning', () => {
+  for (const day of ['2026-02-30', '2026-13-01', '1.12.2026']) expect(() => startOfDay(day, 'UTC')).toThrow(RangeError)
+})
+
 test('a day that does not exist is no day', async () => {
   const { amo } = await start()
   const { problems } = await amo.directory.check('leads', { 504: '2026-02-30' })
@@ -201,10 +222,18 @@ test('a text is cut only when the caller says so', async () => {
 test('check lets the good values through and names the bad ones', async () => {
   const { amo } = await start()
   const { accepted, problems } = await amo.directory.check('leads', { 501: 'good', 506: 'Blue', 999: 'x' })
-  expect(problems.map(({ field, code }) => [field, code])).toEqual([
-    ['506', 'no_such_option'],
-    ['999', 'unknown_field'],
+  /* With the name of the field for a person, where there is such a field. */
+  expect(problems.map(({ field, code, name }) => [field, code, name])).toEqual([
+    ['506', 'no_such_option', 'One'],
+    ['999', 'unknown_field', undefined],
   ])
+  /* A write names it in the same way, by the name too where the path has a code. */
+  await expect(amo.leads.update(1001, { fields: { TEXT: '', 506: 'Blue' } })).rejects.toMatchObject({
+    faults: [
+      { path: 'fields.506', code: 'no_such_option', name: 'One' },
+      { path: 'fields.TEXT', code: 'empty', name: 'Text' },
+    ],
+  })
   await amo.leads.update(1001, { fields: accepted })
   const lead = await amo.leads.get(1001)
   expect(lead && fieldValue(lead, 501)).toBe('good')

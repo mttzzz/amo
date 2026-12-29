@@ -345,7 +345,7 @@ async function talk(side: Side, tell: Tell): Promise<void> {
 /** The library itself at work, with what a site and a telephony send. */
 async function work(amo: Amo): Promise<Json> {
   const told: Json = {}
-  const { current_user_id } = await amo.directory.account()
+  const { current_user_id } = await amo.account.get()
   const [pipeline] = await amo.directory.pipelines()
   const [, first_] = pipeline?._embedded.statuses ?? []
   const idOf = new Map((await amo.directory.fields('leads')).map((one) => [one.name, one.id]))

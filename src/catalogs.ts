@@ -1,38 +1,48 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
+import { mapByIds } from './by-ids.ts'
 import type { Directory, FieldEncoder } from './directory.ts'
 import { AmoError } from './errors.ts'
 import type { FieldInputs, WriteOptions } from './fields.ts'
+import { checkQuery, namesOf } from './filters.ts'
 import { Draft, NAME_LIMIT } from './inputs.ts'
 import { everyOf, type ListRequest, type Page, pagesOf } from './pages.ts'
 import { type Changed, changeMany, checked, checkId, getOne, saysNothing, writeMany, writeOne } from './requests.ts'
-import { filledFieldShape } from './shapes.ts'
+import { filledFieldShape, selfLinks } from './shapes/common.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* LISTS AND THEIR ELEMENTS: goods, invoices, the legal people the account issues them from, and lists of its own making. An
    element is a name and custom fields, typed like those of a card (`fields`), and is tied to deals and buyers by `link`
    with `catalog_elements`. The API removes neither: `createPrivate(amo).remove('catalog_elements' | 'catalogs', ids)`. */
 
-export const catalogShape = z.looseObject({
+export const catalogShape = softObject({
   id: z.int().positive(),
   name: z.string(),
+  created_by: extra(z.int().nullable()),
+  updated_by: extra(z.int().nullable()),
+  account_id: extra(z.int()),
+  sdk_widget_code: extra(z.unknown()),
+  _links: selfLinks,
   /** `regular`, `invoices`, `products`, `suppliers` (the legal people invoices are issued from). */
   type: z.string(),
-  sort: z.int().nullish(),
-  can_add_elements: z.boolean().nullish(),
-  can_show_in_cards: z.boolean().nullish(),
-  can_link_multiple: z.boolean().nullish(),
-  can_be_deleted: z.boolean().nullish(),
+  sort: extra(z.int().nullable()),
+  can_add_elements: extra(z.boolean().nullable()),
+  can_show_in_cards: extra(z.boolean().nullable()),
+  can_link_multiple: extra(z.boolean().nullable()),
+  can_be_deleted: extra(z.boolean().nullable()),
   /** **Read by `get` or `pages`, these two are behind the true moment by the UTC offset of the account**; what a write
    *  answers is true. */
-  created_at: z.int().nullish(),
-  updated_at: z.int().nullish(),
+  created_at: extra(z.int().nullable()),
+  updated_at: extra(z.int().nullable()),
 })
 export type Catalog = z.infer<typeof catalogShape>
 
-export const elementShape = z.looseObject({
+export const elementShape = softObject({
   id: z.int().positive(),
   catalog_id: z.int().positive(),
+  account_id: extra(z.int()),
+  _links: selfLinks,
   /** Empty of an invoice amo has made of a purchase. */
   name: z.string(),
   created_at: z.int(),
@@ -46,11 +56,11 @@ export const elementShape = z.looseObject({
   /** `with: ['invoice_link']`: the page of an invoice, `null` of any other element. */
   invoice_link: z.string().nullish(),
   /** `warning.message`: what amo has reckoned anew in an invoice, such as a discount that does not divide. */
-  _embedded: z.looseObject({ warning: z.looseObject({ message: z.string().nullish() }).nullish() }).nullish(),
+  _embedded: softObject({ warning: extra(softObject({ message: z.string().nullish() }).nullable()) }).nullish(),
 })
 export type CatalogElement = z.infer<typeof elementShape>
 
-const productsShape = z.looseObject({
+const productsShape = softObject({
   is_enabled: z.boolean(),
   /** The list of products; 0 while they are off. */
   catalog_id: z.int().nonnegative(),
@@ -107,7 +117,8 @@ export interface Elements {
   byIds: (ids: readonly number[], options?: Pick<ElementOptions, 'with'>) => Promise<Map<number, CatalogElement>>
   /** `null`: there is no such element in this list. */
   get: (id: number, options?: Pick<ElementOptions, 'with'>) => Promise<CatalogElement | null>
-  /** An invoice needs its status (`BILL_STATUS`), amo refuses it without one. */
+  /** An invoice needs its status (`BILL_STATUS`), amo refuses it without one. **amo does not reckon its sum**: `BILL_PRICE`
+   *  is what the caller writes, and it does not follow the lines of `ITEMS`. */
   create: (input: ElementInput, options?: WriteOptions) => Promise<CatalogElement>
   /** 250 at most, all or none. They come back in the order given. 50 a request are wiser: 250 take some 12 seconds. */
   createMany: (inputs: readonly ElementInput[], options?: WriteOptions) => Promise<CatalogElement[]>
@@ -152,16 +163,26 @@ const EDIT_ELEMENTS = 'PATCH /api/v4/catalogs/{list_id}/elements'
 const PRODUCTS = 'GET /api/v2/products_settings'
 const SET_PRODUCTS = 'POST /api/v2/products_settings'
 
-const IDS_AT_ONCE = 250
-
-const several = (value: string | readonly string[]): readonly string[] => (typeof value === 'string' ? [value] : value)
 const withQuery = (keys: readonly ElementWith[] = []) => ({ with: keys.length === 0 ? undefined : keys.join(',') })
 
+/* A supplier that was expanded carries its name beside the id. */
+const isExpanded = ({ custom_fields_values }: CatalogElement): boolean =>
+  (custom_fields_values ?? []).every(
+    (field) =>
+      field.field_type !== 'supplier' ||
+      field.values.every(({ value }) => typeof value === 'object' && value !== null && 'name' in value),
+  )
+
 /* amo ignores a word of `with` it does not know: what was asked for has to be there. */
-const shapeWith = (keys: readonly ElementWith[] = []): z.ZodType<CatalogElement> =>
-  keys.includes('invoice_link')
-    ? elementShape.refine((element) => element.invoice_link !== undefined, { path: ['invoice_link'] })
-    : elementShape
+const shapeWith = (keys: readonly ElementWith[] = []): z.ZodType<CatalogElement> => {
+  if (keys.length === 0) return elementShape
+  return elementShape.refine(
+    (element) =>
+      (!keys.includes('invoice_link') || element.invoice_link !== undefined) &&
+      (!keys.includes('supplier_field_values') || isExpanded(element)),
+    { path: ['with'] },
+  )
+}
 
 function createElements(transport: Transport, directory: FieldEncoder, list_id: number): Elements {
   checkId(ELEMENTS, list_id, 'list_id')
@@ -189,19 +210,19 @@ function createElements(transport: Transport, directory: FieldEncoder, list_id: 
   }
 
   function pages({ with: keys, id, query, name, limit }: ElementOptions = {}) {
+    checkQuery(ELEMENTS, query)
     const asked = id && new Set(id)
-    const names = name === undefined ? undefined : several(name)
-    const wanted = names && new Set(names.map((one) => one.toLowerCase()))
+    const names = name === undefined ? undefined : namesOf(ELEMENTS, name)
     const request: ListRequest<CatalogElement> = {
       operation: ELEMENTS,
       key: 'elements',
       shape: shapeWith(keys),
       parts: {
         path: { list_id },
-        query: { ...withQuery(keys), 'filter[id][]': id, query, 'filter[name][]': names },
+        query: { ...withQuery(keys), 'filter[id][]': id, query, 'filter[name][]': names?.wanted },
       },
       limit,
-      fits: (element) => (asked?.has(element.id) ?? true) && (wanted?.has(element.name.toLowerCase()) ?? true),
+      fits: (element) => (asked?.has(element.id) ?? true) && (names?.has(element.name) ?? true),
     }
     return pagesOf(transport, request)
   }
@@ -209,24 +230,8 @@ function createElements(transport: Transport, directory: FieldEncoder, list_id: 
   return {
     pages: (options = {}) => pages(checked(ELEMENTS, elementOptions, options)),
 
-    async byIds(ids, { with: keys } = {}) {
-      const all = [...new Set(ids)]
-      for (const id of all) checkId(ELEMENTS, id)
-      const found = new Map<number, CatalogElement>()
-      const chunks = Array.from({ length: Math.ceil(all.length / IDS_AT_ONCE) }, async (_, index) => {
-        const chunk = all.slice(index * IDS_AT_ONCE, (index + 1) * IDS_AT_ONCE)
-        for await (const { items, rejected } of pages({ with: keys, id: chunk })) {
-          /* Left out, it would pass for one that does not exist. */
-          if (rejected.length > 0) {
-            const faults = [{ path: '_embedded.elements', code: 'unreadable' }]
-            throw new AmoError('unavailable', { operation: ELEMENTS, faults })
-          }
-          for (const item of items) found.set(item.id, item)
-        }
-      })
-      await Promise.all(chunks)
-      return found
-    },
+    byIds: (ids, { with: keys } = {}) =>
+      mapByIds(ELEMENTS, 'elements', ids, (chunk) => pages({ with: keys, id: chunk })),
 
     async get(id, { with: keys } = {}) {
       checkId(ELEMENT, id)
@@ -261,7 +266,7 @@ function createElements(transport: Transport, directory: FieldEncoder, list_id: 
         body.push({ id, ...(await bodyOf(draft, elementChange, change, `${index}.`)) })
       }
       draft.finish()
-      return changeMany(transport, EDIT_ELEMENTS, { key: 'elements', path: { list_id }, body })
+      return changeMany(transport, EDIT_ELEMENTS, { key: 'elements', path: { list_id }, body, isBatch: true })
     },
   }
 }

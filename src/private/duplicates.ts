@@ -1,14 +1,17 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
+import type { Directory } from '../directory.ts'
 import { AmoError, isAmoError } from '../errors.ts'
-import { checked, checkId } from '../requests.ts'
+import { afterWrite, checked, checkId } from '../requests.ts'
+import { softObject } from '../shapes/soft.ts'
+import { sorted } from '../sorted.ts'
 import type { Transport } from '../transport.ts'
 import { cardsById } from './cards.ts'
 import { awaitJob, type WaitOptions } from './job.ts'
 import { type CardSnapshot, type Mergeable, snapshots } from './merge-card.ts'
 import { expectedCard, infoShape, mergeForm, type MergePrefer } from './merge-form.ts'
-import { settle } from './merge-settle.ts'
+import { settle, since } from './merge-settle.ts'
 import { idShape, startedJob } from './shapes.ts'
 
 /* DUPLICATES: amo finds them, merges them and undoes a merge, all by its page's addresses alone. Its merge writes only
@@ -17,6 +20,9 @@ import { idShape, startedJob } from './shapes.ts'
 const DOUBLES = 'GET /ajax/v4/doubles/contacts'
 const LEAD_DOUBLES = 'GET /ajax/v4/leads/doubles/{id}'
 const UNMERGE = 'POST /ajax/v2/double/unmerge'
+/* A stage of this type is the one of the incoming requests. */
+const INCOMING = 1
+const FEED_PAGES = 50
 
 export interface DuplicateGroup {
   /** How many groups there are; `contacts` is the first of them, amo gives no other until this one is gone. */
@@ -31,10 +37,15 @@ export interface MergeReceipt {
   id: number
   /** Those that have gone into it. Their tasks are now its tasks under **new ids**, their notes are its notes. */
   merged: number[]
-  /** amo's mark of this merge: `undo`. */
-  hash: string
+  /** amo's mark of this merge; absent when the feed could not be read, `undo` looks it up then. */
+  hash?: string | undefined
   /** The cards as they were. */
   before: CardSnapshot[]
+  /** What the kept card holds after the merge: `undo` tells later writes by it. */
+  expected: CardSnapshot
+  /** Put here by `undo`: what the kept card held when it was first asked to undo, before amo wrote over it. One that
+   *  has failed is called again with **this** receipt, or those writes are not known any more. */
+  had?: CardSnapshot
 }
 
 export interface PastMerge {
@@ -42,6 +53,13 @@ export interface PastMerge {
   merged: number[]
   /** Seconds. */
   at: number
+}
+
+export interface MergeOptions extends WaitOptions {
+  prefer?: MergePrefer
+  /** Called and awaited as soon as amo has merged, **before** what it has lost is written back: store the receipt here.
+   *  An error after this loses nothing: `undo` with the receipt brings the cards back. */
+  onMerged?: (receipt: MergeReceipt) => void | Promise<void>
 }
 
 export interface Duplicates {
@@ -53,16 +71,13 @@ export interface Duplicates {
    * Merges the others into the first. **Nothing is lost by default**: values the first card lacks are taken from the
    * others, tags, contacts, several options, phones, products and files are united, and whatever amo's merge drops all
    * the same is written back. Of two values of one thing the first card's stands; `prefer` says otherwise. Resolves when
-   * it is done and read back.
+   * it is done and read back. **Refused beforehand**: a card with a masked value, a deal among the incoming requests.
    */
-  merge: (
-    what: Mergeable,
-    ids: readonly number[],
-    options?: { prefer?: MergePrefer } & WaitOptions,
-  ) => Promise<MergeReceipt>
-  /** With the receipt the cards come back as they were. With the hash alone only amo's own undoing is done: the kept
-   *  card keeps the name and the options it was given, and files fall off both. */
-  undo: (merge: MergeReceipt | { hash: string }, options?: WaitOptions) => Promise<void>
+  merge: (what: Mergeable, ids: readonly number[], options?: MergeOptions) => Promise<MergeReceipt>
+  /** With the receipt the cards come back as they were, but for what has been written to the kept card since the merge:
+   *  that stays, and `changed` names it. One that has failed in the middle is called again. With the hash alone only
+   *  amo's own undoing is done: the kept card keeps the name and the options it was given, and files fall off both. */
+  undo: (merge: MergeReceipt | { hash: string }, options?: WaitOptions) => Promise<{ changed: string[] }>
   /** The merges written in the feed of the card, the latest first. */
   history: (what: Mergeable, id: number) => Promise<PastMerge[]>
 }
@@ -72,47 +87,74 @@ const found = z.object({
   total: z.int(),
 })
 const ofLeadShape = z.object({ doubles: z.array(idShape) })
-const leadShape = z.looseObject({
+const leadShape = softObject({
   id: z.int(),
-  _embedded: z.looseObject({ contacts: z.array(z.unknown()) }),
+  _embedded: softObject({ contacts: z.array(z.unknown()) }),
 })
 const feedShape = z.object({
   _embedded: z.object({
-    items: z.array(z.looseObject({ date_create: z.int().optional(), data: z.unknown() })),
+    items: z.array(softObject({ date_create: z.int().optional(), data: z.unknown() })),
   }),
+  _links: softObject({ prev: z.object({ href: z.string() }).optional() }).optional(),
 })
 /* Only the entry of a merge has these in its data. */
-const mergeEntry = z.looseObject({
-  params: z.looseObject({
+const mergeEntry = softObject({
+  params: softObject({
     unmerge_hash: z.string().min(1),
-    doubles: z.looseObject({ base_fields: z.looseObject({ id: idShape }) }),
+    doubles: softObject({ base_fields: softObject({ id: idShape }) }),
   }),
 })
 const hashShape = z.strictObject({ hash: z.string().min(1) })
 
-export function createDuplicates(transport: Transport): Duplicates {
+export function createDuplicates(transport: Transport, directory: Directory): Duplicates {
   async function history(what: Mergeable, id: number): Promise<PastMerge[]> {
     const operation = `GET /ajax/v3/${what}/{id}/events_timeline`
     checkId(operation, id)
-    const answer = await transport.send(operation, { path: { id }, query: { limit: 100 } })
-    if (answer.body === null) return []
     const merges = new Map<string, PastMerge>()
-    /* One entry for each card that has gone, all under one hash. */
-    for (const { data, date_create = 0 } of readBody(feedShape, operation, answer)._embedded.items) {
-      const entry = mergeEntry.safeParse(data).data
-      if (!entry) continue
-      const { unmerge_hash: hash, doubles } = entry.params
-      const merge = merges.get(hash) ?? { hash, merged: [], at: date_create }
-      merge.merged.push(doubles.base_fields.id)
-      merges.set(hash, merge)
+    let query: Record<string, string> = { limit: '100' }
+    for (let page = 0; page < FEED_PAGES; page += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- the older page is named by the newer one
+      const answer = await transport.send(operation, { path: { id }, query })
+      if (answer.body === null) break
+      const { _embedded, _links } = readBody(feedShape, operation, answer)
+      /* One entry for each card that has gone, all under one hash. */
+      for (const { data, date_create = 0 } of _embedded.items) {
+        const entry = mergeEntry.safeParse(data).data
+        if (!entry) continue
+        const { unmerge_hash: hash, doubles } = entry.params
+        const merge = merges.get(hash) ?? { hash, merged: [], at: date_create }
+        merge.merged.push(doubles.base_fields.id)
+        merges.set(hash, merge)
+      }
+      const older = _links?.prev?.href
+      if (!older) break
+      query = Object.fromEntries(new URL(older, transport.origin).searchParams)
     }
-    return [...merges.values()].toSorted((a, b) => b.at - a.at)
+    return sorted(merges.values(), (a, b) => b.at - a.at)
   }
 
-  async function background(operation: string, jobId: number, options: WaitOptions): Promise<void> {
-    const { state } = await awaitJob(transport, jobId, options)
-    if (state !== 'failed') return
-    throw new AmoError('invalid', { operation, faults: [{ path: 'job', code: 'failed' }] })
+  const hashOf = async (what: Mergeable, id: number, merged: readonly number[]) =>
+    (await history(what, id)).find((past) => merged.every((card) => past.merged.includes(card)))?.hash
+
+  async function refuseIncoming(save: string, cards: readonly CardSnapshot[]): Promise<void> {
+    for (const card of cards) {
+      // oxlint-disable-next-line no-await-in-loop -- the dictionary is remembered
+      const stage = await directory.stage(card.pipeline_id!, card.status_id!)
+      if (stage?.type === INCOMING) {
+        throw new AmoError('invalid', { operation: save, faults: [{ path: 'ids', code: 'incoming' }] })
+      }
+    }
+  }
+
+  /* Are the merged cards alive again: then amo has undone the merge already. */
+  async function areBack(what: Mergeable, ids: readonly number[]): Promise<boolean> {
+    try {
+      await snapshots(transport, what, ids)
+      return true
+    } catch (error) {
+      if (isAmoError(error, 'not_found')) return false
+      throw error
+    }
   }
 
   return {
@@ -133,7 +175,7 @@ export function createDuplicates(transport: Transport): Duplicates {
       const answer = await transport.send(LEAD_DOUBLES, { path: { id: leadId } })
       return answer.body === null ? [] : readBody(ofLeadShape, LEAD_DOUBLES, answer).doubles
     },
-    async merge(what, ids, { prefer = {}, ...wait } = {}) {
+    async merge(what, ids, { prefer = {}, onMerged, ...wait } = {}) {
       const save = `POST /ajax/merge/${what}/save`
       for (const card of ids) checkId(save, card, 'ids')
       const [survivor, ...others] = ids
@@ -146,6 +188,7 @@ export function createDuplicates(transport: Transport): Duplicates {
         throw new AmoError('invalid', { operation: save, faults: [{ path: 'prefer', code: 'not_among_ids' }] })
       }
       const before = await snapshots(transport, what, ids)
+      if (what === 'leads') await refuseIncoming(save, before)
       const info = `POST /ajax/merge/${what}/info/`
       const asked = await transport.send(info, { form: { 'id[]': ids }, isRead: true })
       const { response } = readBody(infoShape, info, asked)
@@ -153,36 +196,71 @@ export function createDuplicates(transport: Transport): Duplicates {
       if (!ids.every((card) => response.elements.includes(card))) {
         throw new AmoError('not_found', { operation: info, faults: [{ path: 'ids', code: 'not_found' }] })
       }
-      const wanted = expectedCard(what, before, prefer)
+      const expected = expectedCard(what, before, prefer)
       const form = mergeForm(what, response, before, prefer)
-      await background(save, startedJob(save, await transport.send(save, { form })), wait)
-      const merge = (await history(what, survivor)).find((past) => others.every((card) => past.merged.includes(card)))
-      await settle(transport, what, wanted, false)
-      if (!merge) {
-        throw new AmoError('unknown_outcome', { operation: save, faults: [{ path: 'hash', code: 'not_found' }] })
+      const jobId = startedJob(save, await transport.send(save, { form }))
+      const job = await afterWrite(save, () => awaitJob(transport, jobId, wait))
+      if (job.state === 'failed') {
+        const kind = job.processed > 0 ? 'unknown_outcome' : 'invalid'
+        throw new AmoError(kind, { operation: save, faults: [{ path: 'job', code: 'failed' }] })
       }
-      return { what, id: survivor, merged: others, hash: merge.hash, before }
+      /* The cards that have gone are in the bin from here on. */
+      return afterWrite(save, async () => {
+        /* A feed that cannot be read must not keep the receipt from whoever has to store it. */
+        const hash = await hashOf(what, survivor, others).catch(() => undefined)
+        const receipt: MergeReceipt = { what, id: survivor, merged: others, hash, before, expected }
+        try {
+          await onMerged?.(receipt)
+        } finally {
+          /* Whatever has become of the caller's store, what amo has lost is written back. */
+          await settle(transport, what, expected, false)
+        }
+        return receipt
+      })
     },
     async undo(merge, options = {}) {
-      const { hash } = checked(UNMERGE, hashShape, { hash: merge.hash })
-      let jobId: number
+      const full = 'before' in merge ? merge : undefined
+      const hash = merge.hash ?? (full && (await hashOf(full.what, full.id, full.merged)))
+      checked(UNMERGE, hashShape, { hash })
+      /* Read before amo undoes: its undoing writes over what has been written since. */
+      const [now] = full ? await snapshots(transport, full.what, [full.id]) : []
+      const isAgain = full?.had !== undefined
+      if (full) full.had ??= now
+      let jobId: number | undefined
       try {
         jobId = startedJob(UNMERGE, await transport.send(UNMERGE, { body: { hash } }))
       } catch (error) {
         /* 400: a hash amo does not know, or one it has undone already. */
-        if (!isAmoError(error, 'invalid') || error.status !== 400) throw error
-        throw new AmoError('not_found', {
-          operation: UNMERGE,
-          status: 400,
-          faults: [{ path: 'hash', code: 'not_found' }],
-        })
+        if (!isAmoError(error) || error.status !== 400) throw error
+        if (!full || !(await areBack(full.what, full.merged))) {
+          const faults = [{ path: 'hash', code: 'not_found' }]
+          throw new AmoError('not_found', { operation: UNMERGE, status: 400, faults })
+        }
       }
-      await background(UNMERGE, jobId, options)
-      if (!('before' in merge)) return
-      for (const card of merge.before) {
-        // oxlint-disable-next-line no-await-in-loop -- one card after the other: a company moves from one to another
-        await settle(transport, merge.what, card, true)
-      }
+      return afterWrite(UNMERGE, async () => {
+        if (jobId !== undefined) {
+          const { state } = await awaitJob(transport, jobId, options)
+          if (state === 'failed') {
+            throw new AmoError('unknown_outcome', { operation: UNMERGE, faults: [{ path: 'job', code: 'failed' }] })
+          }
+        }
+        if (!full) return { changed: [] }
+        const was = full.before.find((card) => card.id === full.id)!
+        const first = since(was, [full.expected], full.had!)
+        let { target } = first
+        const changed = new Set(first.changed)
+        if (isAgain) {
+          /* What has been written since the attempt that failed: neither as it was nor as it was to be. */
+          const later = since(target, [was, full.expected], now!)
+          target = later.target
+          for (const path of later.changed) changed.add(path)
+        }
+        for (const card of full.before) {
+          // oxlint-disable-next-line no-await-in-loop -- one card after the other: a company moves from one to another
+          await settle(transport, full.what, card.id === full.id ? target : card, true)
+        }
+        return { changed: [...changed] }
+      })
     },
   }
 }

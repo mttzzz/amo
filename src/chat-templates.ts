@@ -1,16 +1,18 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readAll, readList } from './answers.ts'
 import { AmoError, isAmoError } from './errors.ts'
 import { type Page, pagesOf } from './pages.ts'
-import { type Changed, changeMany, checked, checkId, getOne, removeMany, writeMany, writeOne } from './requests.ts'
+import { type Changed, changeMany, checked, checkId, getNamed, removeMany, writeMany, writeOne } from './requests.ts'
+import { selfLinks } from './shapes/common.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* TEMPLATES OF CHATS. An integration sees only its own. Unlike in names and notes, emoji are kept here. */
 
 const id = z.int().positive()
 
-const reviewShape = z.looseObject({
+const reviewShape = softObject({
   id,
   source_id: z.int().nullish(),
   /** `review`, `approved`, `paused`, `rejected`. */
@@ -19,16 +21,16 @@ const reviewShape = z.looseObject({
 })
 export type TemplateReview = z.infer<typeof reviewShape>
 
-export const chatTemplateShape = z.looseObject({
+export const chatTemplateShape = softObject({
   id,
   name: z.string(),
   content: z.string(),
   /** `amocrm` or `waba`. */
   type: z.string(),
   external_id: z.string().nullish(),
-  is_editable: z.boolean().optional(),
-  buttons: z.array(z.looseObject({ type: z.string(), text: z.string(), url: z.string().optional() })),
-  attachment: z.looseObject({ id: z.string(), name: z.string().nullish(), type: z.string() }).nullish(),
+  is_editable: extra(z.boolean()),
+  buttons: z.array(softObject({ type: z.string(), text: z.string(), url: z.string().optional() })),
+  attachment: softObject({ id: z.string(), name: z.string().nullish(), type: z.string() }).nullish(),
   created_at: z.int(),
   updated_at: z.int(),
   waba_header: z.string().nullish(),
@@ -36,13 +38,17 @@ export const chatTemplateShape = z.looseObject({
   waba_footer: z.string().nullish(),
   waba_category: z.string().nullish(),
   waba_language: z.string().nullish(),
+  waba_template_type: extra(z.unknown()),
+  waba_template_body: extra(z.unknown()),
+  account_id: extra(z.int()),
+  _links: selfLinks,
   /** amo is PHP: nothing comes as `[]`. */
   waba_examples: z.union([z.record(z.string(), z.string()), z.tuple([])]).nullish(),
   /** `draft`, `review`, `approved`, `paused`, `rejected`; told by the list, not always by one template. */
   review_status: z.string().nullish(),
   is_on_review: z.boolean().nullish(),
   /** Only when asked by `reviews`. */
-  _embedded: z.looseObject({ reviews: z.array(reviewShape).optional() }).optional(),
+  _embedded: softObject({ reviews: z.array(reviewShape).optional() }).optional(),
 })
 export type ChatTemplate = z.infer<typeof chatTemplateShape>
 
@@ -132,7 +138,7 @@ export function createChatTemplates(transport: Transport): ChatTemplates {
   async function get(templateId: number, { reviews }: { reviews?: boolean } = {}): Promise<ChatTemplate | null> {
     checkId(GET, templateId)
     const query = { with: reviews ? 'reviews' : undefined }
-    return getOne(transport, GET, chatTemplateShape, { path: { id: templateId }, query })
+    return getNamed(transport, GET, chatTemplateShape, { path: { id: templateId }, query })
   }
   async function createMany(inputs: readonly ChatTemplateInput[]): Promise<ChatTemplate[]> {
     const body = inputs.map((input) => checked(ADD, templateInput, input))

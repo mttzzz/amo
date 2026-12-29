@@ -1,8 +1,9 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { everyOf, type ListRequest, type Page, pagesOf } from './pages.ts'
-import { checked, getOne, removeOne, writeOne } from './requests.ts'
-import { listOf } from './shapes.ts'
+import { checked, getNamed, removeOne, writeOne } from './requests.ts'
+import { listOf, selfLinks } from './shapes/common.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* WIDGETS: the public ones, the installed, and those the key's person has uploaded. A key that belongs to no widget reads
@@ -11,22 +12,23 @@ import type { Transport } from './transport.ts'
 /* amo answers an empty object of PHP as `[]`. */
 const settings = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()).transform(() => ({}))])
 
-const widgetShape = z.looseObject({
+const widgetShape = softObject({
   id: z.int().positive(),
   code: z.string().min(1),
   version: z.union([z.int(), z.string()]).nullish(),
-  rating: z.union([z.number(), z.string()]).nullish(),
+  rating: extra(z.union([z.number(), z.string()]).nullable()),
   /** What an installation takes: `text`, `pass`, `custom`, `list`, `users` (person → extension), `users_lp`. */
   settings_template: listOf(
-    z.looseObject({ key: z.string(), name: z.string().nullish(), type: z.string(), is_required: z.boolean() }),
+    softObject({ key: z.string(), name: z.string().nullish(), type: z.string(), is_required: z.boolean() }),
   ).nullish(),
-  is_lead_source: z.boolean().nullish(),
-  is_work_with_dp: z.boolean().nullish(),
-  is_crm_template: z.boolean().nullish(),
+  is_lead_source: extra(z.boolean().nullable()),
+  is_work_with_dp: extra(z.boolean().nullable()),
+  is_crm_template: extra(z.boolean().nullable()),
   client_uuid: z.string().nullish(),
   is_active_in_account: z.boolean(),
   pipeline_id: z.int().nullish(),
   settings: settings.nullish(),
+  _links: selfLinks,
 })
 export type Widget = z.infer<typeof widgetShape>
 
@@ -70,7 +72,7 @@ export function createWidgets(transport: Transport): Widgets {
   return {
     pages: (options) => pagesOf(transport, listRequest(options?.limit)),
     all: () => everyOf(transport, listRequest()),
-    get: async (widget) => getOne(transport, GET, widgetShape, { path: pathOf(GET, widget) }),
+    get: async (widget) => getNamed(transport, GET, widgetShape, { path: pathOf(GET, widget) }),
     async install(widget, given = {}) {
       const path = pathOf(INSTALL, widget)
       /* amo installs on a list as well, so only an object is sent. */

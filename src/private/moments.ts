@@ -1,3 +1,5 @@
+import { wallClock } from '../time.ts'
+
 /* A MOMENT AS THE PAGE WRITES IT: `31.12.2026 17:30`, in the date format and the time zone of the account. */
 
 /* The letters of PHP that amo's formats are made of. */
@@ -24,23 +26,10 @@ export function momentReader(pattern: string, zone: string): (text: string) => n
     (letter) => LETTERS[letter] ?? letter.replace(/[.*+?^${}()|[\]\\]/u, String.raw`\$&`),
   )
   const form = new RegExp(`^${source}$`, 'u')
-  const clock = new Intl.DateTimeFormat('en-US', {
-    timeZone: zone,
-    hourCycle: 'h23',
-    year: 'numeric',
-    month: 'numeric',
-    day: 'numeric',
-    hour: 'numeric',
-    minute: 'numeric',
-    second: 'numeric',
-  })
+  const clock = wallClock(zone)
 
   /* How far the zone's clock is ahead of UTC at this moment, milliseconds. */
-  function ahead(moment: number): number {
-    const parts = Object.fromEntries(clock.formatToParts(moment).map(({ type, value }) => [type, Number(value)]))
-    const { year = 0, month = 1, day = 1, hour = 0, minute = 0, second = 0 } = parts
-    return Date.UTC(year, month - 1, day, hour, minute, second) - moment
-  }
+  const ahead = (moment: number): number => clock(moment) - moment
 
   return (text) => {
     const groups = form.exec(text)?.groups

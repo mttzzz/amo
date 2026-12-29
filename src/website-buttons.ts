@@ -1,7 +1,8 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { type Page, pagesOf } from './pages.ts'
-import { checked, checkId, getOne, writeOne } from './requests.ts'
+import { checked, checkId, getNamed, writeOne } from './requests.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* BUTTONS FOR A SITE («CRM Plugin»), with the online chat that may stand in them. Creating is accepted and done a moment
@@ -10,22 +11,22 @@ import type { Transport } from './transport.ts'
 
 const id = z.int().positive()
 
-export const websiteButtonShape = z.looseObject({
+export const websiteButtonShape = softObject({
   source_id: id,
   button_id: id,
   /** `null`: in no pipeline, by the reference. */
   pipeline_id: id.nullable(),
-  account_id: z.int().optional(),
+  account_id: extra(z.int()),
   name: z.string().nullish(),
   creation_status: z.string().optional(),
-  is_duplication_control_enabled: z.boolean().optional(),
+  is_duplication_control_enabled: extra(z.boolean()),
   is_deleted: z.boolean().optional(),
   /** Only when asked by `scripts`: what goes on the site. */
   script: z.string().nullish(),
 })
 export type WebsiteButton = z.infer<typeof websiteButtonShape>
 
-const createdShape = z.looseObject({ source_id: id, trusted_websites: z.array(z.string()) })
+const createdShape = softObject({ source_id: id, trusted_websites: z.array(z.string()) })
 export type CreatedWebsiteButton = z.infer<typeof createdShape>
 
 /* amo takes ten domains. */
@@ -76,7 +77,7 @@ export function createWebsiteButtons(transport: Transport): WebsiteButtons {
     async get(sourceId, { scripts } = {}) {
       checkId(GET, sourceId, 'source_id')
       const parts = { path: { source_id: sourceId }, query: asked(scripts) }
-      return getOne(transport, GET, websiteButtonShape, parts)
+      return getNamed(transport, GET, websiteButtonShape, parts)
     },
     async create(input) {
       return writeOne(transport, ADD, createdShape, { body: checked(ADD, buttonInput, input) })

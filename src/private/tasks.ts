@@ -1,16 +1,18 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
-import { checkId } from '../requests.ts'
+import { afterWrite, checkId } from '../requests.ts'
+import { softObject } from '../shapes/soft.ts'
 import type { Transport } from '../transport.ts'
 import { type CalendarDay, type CalendarOptions, createCalendar } from './calendar.ts'
-import { cardsById, chunksOf } from './cards.ts'
+import { cardsById, inTurn } from './cards.ts'
 import type { Jobs } from './jobs.ts'
 import type { Removable } from './remove.ts'
 
 /* MANY TASKS AT ONCE, and the calendar of the page. */
 
 const CLOSE = 'POST /ajax/todo/multiple/close/'
+const REASSIGN = 'POST /ajax/v1/multiactions/set'
 const AT_ONCE = 100
 const REASSIGNED_AT_ONCE = 1500
 
@@ -28,7 +30,7 @@ export interface PageTasks {
 }
 
 const closedShape = z.object({ status: z.enum(['success', 'fail']) })
-const taskShape = z.looseObject({ id: z.int().positive(), is_completed: z.boolean() })
+const taskShape = softObject({ id: z.int().positive(), is_completed: z.boolean() })
 
 export function createPageTasks(
   transport: Transport,
@@ -40,25 +42,20 @@ export function createPageTasks(
     async close(ids) {
       for (const id of ids) checkId(CLOSE, id, 'ids')
       const sent = [...new Set(ids)]
-      for (const chunk of chunksOf(sent, AT_ONCE)) {
-        // oxlint-disable-next-line no-await-in-loop -- one part after the other
-        const answer = await transport.send(CLOSE, { form: { 'ID[]': chunk } })
+      if (sent.length === 0) return []
+      await inTurn(CLOSE, sent, AT_ONCE, async (chunk) => {
         /* «fail» is also what amo says of tasks that are closed already. */
-        readBody(closedShape, CLOSE, answer)
-      }
-      const tasks = await cardsById(transport, 'tasks', sent, taskShape)
+        readBody(closedShape, CLOSE, await transport.send(CLOSE, { form: { 'ID[]': chunk } }))
+        return []
+      })
+      const tasks = await afterWrite(CLOSE, () => cardsById(transport, 'tasks', sent, taskShape))
       return sent.filter((id) => tasks.get(id)?.is_completed !== true)
     },
-    async reassign(ids, userId) {
-      const kept: number[] = []
-      for (const chunk of chunksOf([...new Set(ids)], REASSIGNED_AT_ONCE)) {
-        // oxlint-disable-next-line no-await-in-loop -- one job after the other
+    reassign: (ids, userId) =>
+      inTurn(REASSIGN, ids, REASSIGNED_AT_ONCE, async (chunk) => {
         const job = await jobs.responsible('tasks', chunk, userId)
-        // oxlint-disable-next-line no-await-in-loop -- the next one begins when this one is over
-        if (job) kept.push(...(await job.wait()).unchanged)
-      }
-      return kept
-    },
+        return job ? (await job.wait()).unchanged : []
+      }),
     remove: (ids) => remove('tasks', ids),
   }
 }

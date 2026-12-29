@@ -1,7 +1,8 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import { AmoError } from '../errors.ts'
+import { softObject } from '../shapes/soft.ts'
 import type { Answer } from '../transport.ts'
 
 /** A list with keys. amo is PHP: an empty one comes as `[]`. */
@@ -22,7 +23,7 @@ const startedShape = z.object({
   response: z.object({
     multiactions: z.object({
       set: z.object({
-        errors: z.array(z.looseObject({ code: z.union([z.int(), z.string()]) })),
+        errors: z.array(softObject({ code: z.union([z.int(), z.string()]) })),
         data: z.array(z.object({ job_id: idShape })),
       }),
     }),

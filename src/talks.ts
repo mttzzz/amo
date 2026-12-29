@@ -1,9 +1,11 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readAll, readList } from './answers.ts'
 import { AmoError, isAmoError } from './errors.ts'
 import { inRange, type Page, pagesOf, rangeQuery, type TimeRange } from './pages.ts'
-import { checked, checkId, getOne, writeOne } from './requests.ts'
+import { checked, checkId, getNamed, writeOne } from './requests.ts'
+import { links as cardRefs, selfLinks } from './shapes/common.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* TALKS, and the chats of contacts. The messages of a talk are given only to the owner of its channel of chats. The talks
@@ -11,8 +13,7 @@ import type { Transport } from './transport.ts'
    account we try on has no channel, so there is no talk in it. */
 
 const id = z.int().positive()
-
-export const talkShape = z.looseObject({
+export const talkShape = softObject({
   talk_id: id,
   chat_id: z.string(),
   contact_id: z.int().nullish(),
@@ -30,12 +31,17 @@ export const talkShape = z.looseObject({
   source_id: z.int().nullish(),
   created_at: z.int(),
   updated_at: z.int(),
+  account_id: extra(z.int()),
+  _links: selfLinks,
+  /** The cards the talk is of. */
+  _embedded: extra(softObject({ contacts: cardRefs, leads: cardRefs, customers: cardRefs })),
 })
 export type Talk = z.infer<typeof talkShape>
 
-const side = z.looseObject({ id: z.string().optional(), type: z.string().nullish(), name: z.string().nullish() })
-export const talkMessageShape = z.looseObject({
+const side = softObject({ id: z.string().optional(), type: z.string().nullish(), name: z.string().nullish() })
+export const talkMessageShape = softObject({
   id: z.string(),
+  talk_id: extra(z.int()),
   created_at: z.int(),
   chat_id: z.string().optional(),
   type: z.string().optional(),
@@ -43,13 +49,15 @@ export const talkMessageShape = z.looseObject({
   author: side.optional(),
   recipient: side.optional(),
   delivery_status: z.string().nullish(),
-  attachment: z
-    .looseObject({ type: z.string().optional(), link: z.string().optional(), file_name: z.string().nullish() })
-    .nullish(),
+  attachment: softObject({
+    type: z.string().optional(),
+    link: z.string().optional(),
+    file_name: z.string().nullish(),
+  }).nullish(),
 })
 export type TalkMessage = z.infer<typeof talkMessageShape>
 
-export const contactChatShape = z.looseObject({
+export const contactChatShape = softObject({
   contact_id: id,
   chat_id: z.string(),
   /** Of the link, not of the chat: it changes when the chat is linked anew. */
@@ -83,7 +91,7 @@ const reply = z
   })
   .refine((input) => input.text !== undefined || input.attachment !== undefined, { path: ['text'] })
 export type TalkReply = z.input<typeof reply>
-const sentShape = z.looseObject({ id: z.string() })
+const sentShape = softObject({ id: z.string() })
 
 const link = z.strictObject({ contact_id: id, chat_id: z.string().min(1), request_id: z.string().optional() })
 export type ContactChatLink = z.input<typeof link>
@@ -163,7 +171,7 @@ export function createTalks(transport: Transport): Talks {
     pages,
     async get(talkId) {
       checkId(GET, talkId)
-      return getOne(transport, GET, talkShape, { path: { id: talkId } })
+      return getNamed(transport, GET, talkShape, { path: { id: talkId } })
     },
     async close(talkId, { force_close = false } = {}) {
       checkId(CLOSE, talkId)

@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import type { Directory } from '../directory.ts'
@@ -6,7 +6,7 @@ import { AmoError } from '../errors.ts'
 import { checked, checkId } from '../requests.ts'
 import type { Scalar, Transport } from '../transport.ts'
 import { readPeople } from './account.ts'
-import { chunksOf } from './cards.ts'
+import { inTurn } from './cards.ts'
 import { mapOf } from './shapes.ts'
 
 /* INCOMING REQUESTS IN BATCHES, addressed by their deals (`_embedded.leads` of `unsorted.pages`), not by their uids. */
@@ -46,9 +46,13 @@ export function createIncomingBatch(transport: Transport, directory: Directory):
   /* amo passes over a stage or a person it does not know and accepts the requests all the same. */
   async function known({ status_id, user_id }: AcceptTo): Promise<void> {
     if (status_id !== undefined) {
-      const pipelines = await directory.pipelines()
-      if (!pipelines.some((one) => one._embedded.statuses.some((stage) => stage.id === status_id)))
-        throw unknown('status_id')
+      const has = async () =>
+        (await directory.pipelines()).some((one) => one._embedded.statuses.some((stage) => stage.id === status_id))
+      if (!(await has())) {
+        /* A stage made a moment ago is not in what is remembered. */
+        await directory.forget('pipelines')
+        if (!(await has())) throw unknown('status_id')
+      }
     }
     if (user_id !== undefined && !(await readPeople(transport)).some((person) => person.id === user_id))
       throw unknown('user_id')
@@ -57,18 +61,15 @@ export function createIncomingBatch(transport: Transport, directory: Directory):
   async function send(kind: 'accept' | 'decline', leadIds: readonly number[], more: Record<string, Scalar>) {
     const operation = kind === 'accept' ? ACCEPT : DECLINE
     for (const lead of leadIds) checkId(operation, lead, 'leadIds')
-    const done: number[] = []
-    for (const chunk of chunksOf([...new Set(leadIds)], AT_ONCE)) {
+    return inTurn(operation, leadIds, AT_ONCE, async (chunk) => {
       const form = { ...more, [`request[unsorted][${kind}][]`]: chunk }
-      // oxlint-disable-next-line no-await-in-loop -- one part after the other
       const answer = await transport.send(operation, { form })
       const data =
         kind === 'accept'
           ? readBody(acceptedShape, operation, answer).response.unsorted.accept.data
           : readBody(declinedShape, operation, answer).response.unsorted.decline.data
-      done.push(...Object.values(data).flatMap((request) => request.leads))
-    }
-    return done
+      return Object.values(data).flatMap((request) => request.leads)
+    })
   }
 
   return {

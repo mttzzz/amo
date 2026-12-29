@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readAll, readBody, readList } from '../answers.ts'
 import { type Budget, createBudget } from '../budget.ts'
@@ -8,8 +8,8 @@ import type { FieldInput } from '../fields.ts'
 import { seconds } from '../inputs.ts'
 import { reasonOf } from '../never-sent.ts'
 import { everyOf, type ListRequest, type Page, pagesOf } from '../pages.ts'
-import { checked, getOne, writeOne } from '../requests.ts'
-import type { Parts, Transport } from '../transport.ts'
+import { checked, getNamed, writeOne } from '../requests.ts'
+import type { Parts, Tokens, Transport } from '../transport.ts'
 import { type CardFiles, cardFiles, type FilesOf, type LinkedCard, linksOfMany, linksOfOne } from './cards.ts'
 import {
   type DriveFile,
@@ -79,12 +79,14 @@ const PRESET_DAYS: Record<(typeof PRESETS)[number], readonly [back: number, ahea
 const DAY_S = 86_400
 
 const text = z.string().min(1)
-const ids = z.array(z.int().min(-1)).readonly()
+const actor = z.int().min(-1)
+/* A person, or several of them: read as a list in any case. */
+const oneOrMany = z.union([actor.transform((one) => [one]), z.array(actor).readonly()])
 const bytes = z.int().positive()
 /* What follows the last dot of a name: with a dot it would find nothing, in silence. */
 const extensionShape = z.string().regex(/^[^.]+$/u)
 /* A download link, or that of a preview. */
-const link = z.url({ protocol: /^https?$/u })
+const link = z.url().regex(/^https?:/iu)
 
 /* A nought or an empty text would be left out by amo, and everything found. */
 const filterShape = z.strictObject({
@@ -112,8 +114,8 @@ const filterShape = z.strictObject({
     })
     .optional(),
   /** Who put it: the id of a person, -1 a client, 0 a robot. */
-  created_by: ids.optional(),
-  updated_by: ids.optional(),
+  created_by: oneOrMany.optional(),
+  updated_by: oneOrMany.optional(),
 })
 export type FileFilter = z.input<typeof filterShape>
 
@@ -290,7 +292,7 @@ async function madeSince(host: Transport, asked: SessionInput, since: number): P
   const isSuch = (file: DriveFile) =>
     file.size === file_size && fullName(file) === file_name && file.updated_at >= since
   if (file_uuid !== undefined) {
-    const file = await getOne(host, ONE, driveFileShape, { path: { file_uuid } })
+    const file = await getNamed(host, ONE, driveFileShape, { path: { file_uuid } })
     return file && isSuch(file) ? [file] : []
   }
   const filter = { date: { from: since }, size: { from: file_size, to: file_size } }
@@ -330,18 +332,34 @@ async function inPieces<T>(
 export interface FilesOptions {
   /** Drive has a limit of its own, if any: by default its requests are held back only after a 429. */
   budget?: Budget
+  /** In amo's own page: the token Drive takes there instead of a key, see `files` of `/page`. */
+  pageToken?: Tokens
 }
 
-export function createFiles(amo: Amo, { budget = createBudget({ perSecond: 1000 }) }: FilesOptions = {}): Files {
+/* Not `URL.parse`: the oldest browsers of amo's employees have none. */
+function addressOf(address: string): URL | undefined {
+  try {
+    return new URL(address)
+  } catch {
+    return undefined
+  }
+}
+
+export function createFiles(
+  amo: Pick<Amo, 'transport' | 'directory'>,
+  { budget = createBudget({ perSecond: 1000 }), pageToken }: FilesOptions = {},
+): Files {
+  const own = pageToken && { tokens: pageToken, keyHeader: 'x-auth-token' }
+
   async function drive(): Promise<Transport> {
     const { drive_url } = await amo.directory.account()
-    const url = URL.parse(drive_url ?? '')
+    const url = addressOf(drive_url ?? '')
     /* The key goes to that address: only a host of amo over https, and this machine, where the test server stands. */
-    if (url === null || !(LOOPBACK.test(url.hostname) || (url.protocol === 'https:' && AMO_HOST.test(url.hostname)))) {
+    if (!url || !(LOOPBACK.test(url.hostname) || (url.protocol === 'https:' && AMO_HOST.test(url.hostname)))) {
       const code = drive_url ? 'not_amo' : 'missing'
       throw new AmoError('unavailable', { operation: ACCOUNT, faults: [{ path: 'drive_url', code }] })
     }
-    return amo.transport.with({ origin: url.origin, budget, scope: 'files' })
+    return amo.transport.with({ origin: url.origin, budget, scope: 'files', ...own })
   }
 
   async function* pages(input: FileFilter = {}): AsyncGenerator<Page<DriveFile>, void, void> {
@@ -352,7 +370,7 @@ export function createFiles(amo: Amo, { budget = createBudget({ perSecond: 1000 
 
   async function get(uuid: string): Promise<DriveFile | null> {
     const path = pathOf(ONE, uuid)
-    return getOne(await drive(), ONE, driveFileShape, { path })
+    return getNamed(await drive(), ONE, driveFileShape, { path })
   }
 
   async function removeMany(uuids: readonly string[]): Promise<void> {

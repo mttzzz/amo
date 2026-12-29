@@ -141,10 +141,11 @@ test('contacts merge into the first and nothing is lost: values, tags, company, 
   expect(kept._embedded.tags.map((tag) => tag.name)).toEqual(['a', 'b'])
   expect(tiesOf(server, 'contacts', 1)).toEqual(['companies:30', 'leads:10'])
   expect([...server.world.tasks.values()].map((task) => [task.entity_id, task.id === 40])).toEqual([[1, false]])
-  expect(server.world.notes.get(50)?.entity_id).toBe(1)
+  /* amo copies the note to the card that stays, under a new id. */
+  expect([...server.world.notes.values()].map((note) => [note.entity_id, note.id === 50])).toEqual([[1, false]])
   expect(server.world.drive.ties.filter((tie) => tie.entity_id === 1).map((tie) => tie.file_uuid)).toEqual([FILE])
   expect(await own.duplicates.history('contacts', 1)).toEqual([
-    { hash: receipt.hash, merged: [2], at: expect.any(Number) },
+    { hash: receipt.hash!, merged: [2], at: expect.any(Number) },
   ])
 })
 
@@ -221,9 +222,11 @@ test('the receipt brings the cards back as they were; the hash alone leaves what
   expect(tiesOf(server, 'contacts', 2)).toEqual(['companies:30'])
   expect(server.world.drive.ties.map((tie) => [tie.entity_id, tie.file_uuid])).toEqual([[2, FILE]])
   expect(server.world.tasks.get(40)?.entity_id).toBe(2)
-  expect(await refusalOf(own.duplicates.undo(receipt))).toMatchObject({ kind: 'not_found' })
+  /* Called again it finds the cards back and has nothing to do; a hash of no merge is nothing to undo. */
+  expect(await own.duplicates.undo(receipt)).toEqual({ changed: [] })
+  expect(await refusalOf(own.duplicates.undo({ hash: 'nothing' }))).toMatchObject({ kind: 'not_found' })
   const again = await own.duplicates.merge('contacts', [1, 2], { prefer: { name: 2 } })
-  await own.duplicates.undo({ hash: again.hash })
+  await own.duplicates.undo({ hash: again.hash! })
   expect(server.world.contacts.get(1)?.name).toBe('Second')
 })
 

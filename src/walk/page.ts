@@ -1,6 +1,6 @@
 // One page of one list: what a walk asks and what it makes of the answer.
 
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readList } from '../answers.ts'
 import { AmoError } from '../errors.ts'
@@ -71,13 +71,14 @@ const MOST = 250
 
 /**
  * Which `page` and `limit` ask for a page that begins no later than `overlap` before `offset` and reaches as far beyond
- * it as can be: amo takes no other way to say where to begin. `start` is where the page then does.
+ * it as can be, two elements at least: a page one short must still show that there is more. amo takes no other way to say
+ * where to begin. `start` is where the page then does.
  */
 export function pageAt(offset: number, size: number, overlap: number): { page: number; limit: number; start: number } {
   const target = offset - overlap
   let best = { page: 1, limit: size, start: 0 }
   if (target <= 0) return best
-  let reached = offset
+  let reached = offset + 1
   const consider = (limit: number): void => {
     const before = Math.floor(target / limit)
     if ((before + 1) * limit <= reached) return
@@ -86,9 +87,9 @@ export function pageAt(offset: number, size: number, overlap: number): { page: n
   }
   /* At least half the size, so that a short page still tells the end of the list. */
   for (let limit = size; limit > size / 2; limit -= 1) consider(limit)
-  /* Of small sizes there are offsets that none of these goes beyond (the sizes divide them): a larger page does. */
+  /* Of small sizes there are offsets that none of these reaches (the sizes divide them): a larger page does. */
   for (let limit = size + 1; limit <= MOST; limit += 1) {
-    if (reached > offset) break
+    if (reached > offset + 1) break
     consider(limit)
   }
   return best

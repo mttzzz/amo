@@ -1,16 +1,17 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { faultsOf } from '../answers.ts'
 import { AmoError } from '../errors.ts'
+import { extra, softObject } from '../shapes/soft.ts'
 import { parse } from '../wire.ts'
 
 /* WHAT AMO SENDS TO A CHANNEL (hooks of the second version): a message of a person or a bot of the account, «is typing», a
    reaction, an answer to a comment. It is sent once, and is to be answered with 200 within a few seconds: check the
    signature, put it in a queue, answer. Written from the reference, not seen by ourselves. */
 
-const participant = z.looseObject({
+const participant = softObject({
   id: z.string(),
   /** The id on your side; absent for people of the account. */
   client_id: z.string().optional(),
@@ -18,46 +19,62 @@ const participant = z.looseObject({
   phone: z.string().optional(),
   email: z.string().optional(),
 })
-const conversation = z.looseObject({
+const conversation = softObject({
   id: z.string(),
   /** Your id of the chat; absent when amo has begun it («write first»). */
   client_id: z.string().optional(),
 })
 
-const messageHook = z.looseObject({
+const messageHook = softObject({
   account_id: z.string(),
   time: z.int(),
-  message: z.looseObject({
+  message: softObject({
     conversation,
-    source: z.looseObject({ external_id: z.union([z.string(), z.number(), z.boolean()]).optional() }).nullish(),
+    source: softObject({ external_id: z.union([z.string(), z.number(), z.boolean()]).optional() }).nullish(),
     sender: participant,
     receiver: participant,
     timestamp: z.int(),
-    msec_timestamp: z.int().optional(),
-    message: z.looseObject({
+    msec_timestamp: extra(z.int()),
+    message: softObject({
       id: z.string(),
       type: z.string(),
       text: z.string().optional(),
       media: z.string().optional(),
-      thumbnail: z.string().optional(),
+      thumbnail: extra(z.string()),
       file_name: z.string().optional(),
-      file_size: z.int().optional(),
+      file_size: extra(z.int()),
       /** Several attachments of one message come as several hooks with one group. */
       media_group_id: z.string().optional(),
-      markup: z.looseObject({}).nullish(),
-      template: z.looseObject({ id: z.int().optional(), external_id: z.unknown() }).nullish(),
-      reply_to: z.looseObject({}).nullish(),
-      forwards: z.looseObject({}).nullish(),
-      post: z.looseObject({ id: z.string() }).nullish(),
+      tag: extra(z.string()),
+      /** The buttons of the message: `mode`, then `buttons`, or `list_message` of WhatsApp. */
+      markup: extra(
+        softObject({
+          mode: z.unknown().optional(),
+          buttons: z.unknown().optional(),
+          list_message: z.unknown().optional(),
+        }).nullable(),
+      ),
+      template: extra(
+        softObject({
+          id: z.int().optional(),
+          external_id: z.unknown().optional(),
+          content: z.unknown().optional(),
+          params: z.unknown().optional(),
+        }).nullable(),
+      ),
+      /** The message this one answers. */
+      reply_to: extra(softObject({ message: z.unknown().optional() }).nullable()),
+      forwards: extra(z.unknown()),
+      post: softObject({ id: z.string() }).nullish(),
     }),
   }),
 })
 
-const typingHook = z.looseObject({
+const typingHook = softObject({
   account_id: z.string(),
   time: z.int(),
-  action: z.looseObject({
-    typing: z.looseObject({
+  action: softObject({
+    typing: softObject({
       user: participant,
       conversation,
       /** Until when the person counts as typing. */
@@ -67,18 +84,18 @@ const typingHook = z.looseObject({
   }),
 })
 
-const reactionHook = z.looseObject({
+const reactionHook = softObject({
   account_id: z.string(),
   time: z.int(),
-  action: z.looseObject({
-    reaction: z.looseObject({
+  action: softObject({
+    reaction: softObject({
       user: participant,
       conversation,
       /** `react` or `unreact`; no `emoji` with the latter. */
       type: z.string(),
       emoji: z.string().optional(),
       msgid: z.string().optional(),
-      message: z.looseObject({ id: z.string(), client_id: z.string().optional() }).optional(),
+      message: softObject({ id: z.string(), client_id: z.string().optional() }).optional(),
     }),
   }),
 })

@@ -1,27 +1,17 @@
 // What each feed is: its list, its shape, how it is read.
 
-import type { z } from 'zod'
+import type { z } from '#zod'
 
 import { elementShape, type CatalogElement } from '../catalogs.ts'
 import { customerShape, type Customer } from '../customers.ts'
 import { eventShape, type Event, type EventWith } from '../events.ts'
 import { rangeQuery } from '../pages.ts'
-import {
-  companyShape,
-  type Company,
-  contactShape,
-  type Contact,
-  incomingShape,
-  type Incoming,
-  leadShape,
-  type Lead,
-  noteShape,
-  type Note,
-  taskShape,
-  type Task,
-} from '../shapes.ts'
+import { companyShape, type Company, contactShape, type Contact, leadShape, type Lead } from '../shapes/cards.ts'
+import { incomingShape, type Incoming } from '../shapes/incoming.ts'
+import { noteShape, type Note } from '../shapes/note.ts'
+import { taskShape, type Task } from '../shapes/task.ts'
 import type { Scalar } from '../transport.ts'
-import type { Cursor, Feed, Window } from './cursor.ts'
+import type { CardType, Cursor, Feed, Window } from './cursor.ts'
 import type { Listing } from './page.ts'
 
 export interface ItemByKind {
@@ -182,6 +172,26 @@ export function eventsListing<F extends Feed>(
       with: withQuery(options.events),
     },
   }
+}
+
+/** The tasks or the notes of these cards, by id; notes of buyers, of one buyer. */
+export function ofListing(
+  feed: Feed,
+  card: CardType,
+  cards: readonly number[],
+  options: WalkWith,
+): Listing<ItemOf<Feed>> {
+  if (feed === 'tasks') {
+    const query = { 'filter[entity_type]': card, 'filter[entity_id][]': cards, 'order[id]': 'asc' }
+    return { ...addressOf(feed), shape: shapeOf(feed), query }
+  }
+  const query = { 'order[id]': 'asc', with: withOf(feed, options) }
+  const shape = shapeOf(feed)
+  if (card === 'customers') {
+    const operation = 'GET /api/v4/customers/{id}/notes'
+    return { operation, key: 'notes', shape, path: { id: cards[0]! }, query }
+  }
+  return { ...addressOf(feed), shape, query: { ...query, 'filter[entity_id][]': cards } }
 }
 
 export function buyersNotesListing<F extends Feed>(

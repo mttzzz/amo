@@ -1,9 +1,12 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import { isAmoError } from '../errors.ts'
-import { pagesOf } from '../pages.ts'
+import { everyOf } from '../pages.ts'
+import { afterWrite, checkId } from '../requests.ts'
+import { softObject } from '../shapes/soft.ts'
 import type { Parts, Transport } from '../transport.ts'
+import { inTurn } from './cards.ts'
 import { mapOf } from './shapes.ts'
 
 /* DELETING. amo's answers do not say what has become of whom: «success» for what was not there, «fail» when all but one are
@@ -27,27 +30,15 @@ const TAGS = 'DELETE /ajax/v3/tags/'
 const cardShape = z.object({ id: z.int().positive() })
 const removedShape = z.object({
   deleted: z.unknown(),
-  errors: mapOf(z.looseObject({ code: z.union([z.string(), z.number()]) })),
+  errors: mapOf(softObject({ code: z.union([z.string(), z.number()]) })),
 })
 
-const chunksOf = (ids: readonly number[], size: number): number[][] =>
-  Array.from({ length: Math.ceil(ids.length / size) }, (_, index) => ids.slice(index * size, (index + 1) * size))
-
-/** One request after the other: whoever deletes in parallel makes amo wait for its own locks. */
-async function keptOf(ids: readonly number[], size: number, remove: (chunk: number[]) => Promise<number[]>) {
-  const kept: number[] = []
-  // oxlint-disable-next-line no-await-in-loop -- one after the other, see above
-  for (const chunk of chunksOf([...new Set(ids)], size)) kept.push(...(await remove(chunk)))
-  return kept
-}
-
 export function createRemove(transport: Transport): (what: Removable, ids: readonly number[]) => Promise<number[]> {
+  /* An element that cannot be read is a failure: a card must not pass for gone because of its shape. */
   async function present(operation: string, key: string, ids: number[]): Promise<number[]> {
-    const there: number[] = []
     const request = { operation, key, shape: cardShape, parts: { query: { 'filter[id][]': ids } } }
     const fits = ({ id }: { id: number }): boolean => ids.includes(id)
-    for await (const { items } of pagesOf(transport, { ...request, fits })) there.push(...items.map(({ id }) => id))
-    return there
+    return (await everyOf(transport, { ...request, fits })).map(({ id }) => id)
   }
 
   async function cards(what: keyof typeof CARDS, ids: number[]): Promise<number[]> {
@@ -55,16 +46,16 @@ export function createRemove(transport: Transport): (what: Removable, ids: reado
     /* `contacts` would delete a company with this id as well, and `companies` a contact. */
     const there = await present(list, what, ids)
     if (there.length === 0) return []
-    let lost: unknown
+    let failure: unknown
     try {
       await transport.send(remove, { form: { 'ID[]': there } })
     } catch (error) {
       if (!isAmoError(error, 'unknown_outcome')) throw error
-      lost = error
+      failure = error
     }
-    /* amo may answer 500 and delete all the same: seen with a contact of a removed buyer while buyers are off. */
-    const left = await present(list, what, there)
-    if (lost && left.length > 0) throw lost
+    const left = await afterWrite(remove, () => present(list, what, there))
+    /* A contact of a removed buyer, while buyers are off, is answered with 500 and deleted all the same. */
+    if (failure !== undefined && left.length > 0) throw failure
     return left
   }
 
@@ -83,7 +74,7 @@ export function createRemove(transport: Transport): (what: Removable, ids: reado
   /* Lists, their elements and buyers are removed by one kind of address and answer. */
   async function ofLists(section: 'catalogs' | 'catalog_elements' | 'customers', ids: number[], form: Parts['form']) {
     const operation = `POST /ajax/v1/${section}/set/`
-    const shape = z.object({ response: z.object({ [section]: z.object({ delete: z.looseObject({}) }) }) })
+    const shape = z.object({ response: z.object({ [section]: z.object({ delete: softObject({}) }) }) })
     const answer = await transport.send(operation, { form })
     const told = readBody(shape, operation, answer).response[section]?.delete
     const { deleted, errors } = readBody(removedShape, operation, {
@@ -96,25 +87,33 @@ export function createRemove(transport: Transport): (what: Removable, ids: reado
 
   async function tags(ids: number[]): Promise<number[]> {
     const answer = await transport.send(TAGS, { query: { 'filter[id][]': ids } })
-    if (answer.body !== null) readBody(z.object({ deleted: z.literal(true) }), TAGS, answer)
+    /* Only 204 is «none of them was there»: a 202 with nothing has deleted nothing yet. */
+    if (answer.status !== 204) readBody(z.object({ deleted: z.literal(true) }), TAGS, answer)
     return []
   }
 
   return async (what, ids) => {
     switch (what) {
       case 'notes':
-        return keptOf(ids, 1, ([id = 0]) => note(id))
+        for (const id of ids) checkId(NOTE, id, 'ids')
+        return inTurn(NOTE, ids, 1, ([id = 0]) => note(id))
       case 'catalogs':
-        /* A list of them is a 500. */
-        return keptOf(ids, 1, (one) => ofLists(what, one, { 'request[catalogs][delete]': one }))
       case 'catalog_elements':
-        return keptOf(ids, AT_ONCE, (some) => ofLists(what, some, { 'request[catalog_elements][delete][]': some }))
-      case 'customers':
-        return keptOf(ids, AT_ONCE, (some) => ofLists(what, some, { 'request[customers][delete][]': some }))
+      case 'customers': {
+        const operation = `POST /ajax/v1/${what}/set/`
+        for (const id of ids) checkId(operation, id, 'ids')
+        /* A list of catalogs in one request is a 500. */
+        if (what === 'catalogs') {
+          return inTurn(operation, ids, 1, (one) => ofLists(what, one, { 'request[catalogs][delete]': one }))
+        }
+        return inTurn(operation, ids, AT_ONCE, (some) => ofLists(what, some, { [`request[${what}][delete][]`]: some }))
+      }
       case 'tags':
-        return keptOf(ids, AT_ONCE, tags)
+        for (const id of ids) checkId(TAGS, id, 'ids')
+        return inTurn(TAGS, ids, AT_ONCE, tags)
       default:
-        return keptOf(ids, AT_ONCE, (some) => cards(what, some))
+        for (const id of ids) checkId(CARDS[what].remove, id, 'ids')
+        return inTurn(CARDS[what].remove, ids, AT_ONCE, (some) => cards(what, some))
     }
   }
 }

@@ -18,14 +18,14 @@ export interface KeyPair {
 
 /**
  * What amo says of a refresh key it will never exchange again. `removed`: the client has switched the integration off, or its
- * secret was made anew. `outrun`: the key that came after this one has been exchanged itself, so somebody else holds a newer
- * pair. `expired`: not used for three months. `broken`: what we sent is no refresh key.
+ * secret was made anew. `outrun`: this key has been exchanged and what came of it is not here: the next key has been exchanged
+ * too, or half an hour is over. `expired`: not used for three months. `broken`: what we sent is no refresh key.
  */
 export type KeyDeath = 'removed' | 'outrun' | 'expired' | 'broken'
 
 const DEATHS: readonly [RegExp, KeyDeath][] = [
   [/^Token has been revoked$/u, 'removed'],
-  [/^Invalid exchange access token$/u, 'outrun'],
+  [/^Invalid exchange access token$|^Token has been expired$/u, 'outrun'],
   [/^Token has expired$/u, 'expired'],
   [/^Cannot decrypt the refresh token$|`refresh_token` parameter$/u, 'broken'],
 ]

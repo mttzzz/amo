@@ -30,9 +30,11 @@ export interface SignIn {
 
 interface Grant {
   /** The refresh keys of one step are worth the same: amo gives a new pair for a spent one, until a key of the next step has
-   *  been exchanged. */
+   *  been exchanged, for half an hour. */
   step: number
   chain: Chain
+  /** Of a refresh key: when it was exchanged first, in seconds. */
+  spentAt?: number
 }
 interface Chain {
   /** The last step whose keys have been given out. */
@@ -41,6 +43,8 @@ interface Chain {
 }
 
 const DAY_S = 86_400
+/* Seen to work after 29 minutes and not after 44. */
+const SPENT_LIVES_S = 1800
 const base64 = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url')
 
 function signed(claims: Record<string, unknown>, secret: string, bits: 256 | 512): string {
@@ -63,16 +67,20 @@ const hinted = (status: number, hint: string) =>
 const DENIED = refusal(401, 'Доступ запрещен', 'Владелец аккаунта или сервер авторизации отклонил запрос')
 const NO_ACCOUNT = refusal(404, 'Аккаунт не найден', 'Данный аккаунт не найден в amoCRM')
 
-/** The addresses answered here, before any key is looked at. */
+const PAGE_TOKEN = /^\/ajax\/v2\/integrations\/(?<uuid>[^/]+)\/disposable_token$/u
+
+/** The addresses answered here: no route of the server names them. */
 export const isSignIn = (method: string, path: string): boolean =>
   (method === 'POST' && path === '/oauth2/access_token') ||
-  (method === 'GET' && path === '/oauth2/account/current/subdomain')
+  (method === 'GET' && (path === '/oauth2/account/current/subdomain' || PAGE_TOKEN.test(path)))
 
 export interface SignInServer extends SignIn {
   /** Is it a key this account has given out, and alive? `undefined`: it has given out none yet, any key is good. */
   knows: (key: string) => boolean | undefined
   /** The answer of the addresses that need no key; `undefined`: it is not one of them. */
   answer: (ctx: Ctx, method: string, headers: Readonly<Record<string, unknown>>) => Reply | undefined
+  /** The token of the page asked past its cache, which amo gives to a browser only; `undefined`: another address. */
+  disposable: (method: string, path: string, withKey: boolean) => Reply | undefined
 }
 
 export function createSignIn(settings: SignInSettings, world: World): SignInServer {
@@ -146,9 +154,22 @@ export function createSignIn(settings: SignInSettings, world: World): SignInServ
     const { step, chain } = grant
     if (chain.isRemoved) return hinted(401, 'Token has been revoked')
     if (step < chain.step - 1) return hinted(401, 'Invalid exchange access token')
+    const now = seconds()
+    grant.spentAt ??= now
+    if (now - grant.spentAt > SPENT_LIVES_S) return hinted(401, 'Token has been expired')
     chain.step = step + 1
     return pairOf({ step: step + 1, chain })
   }
+
+  const invalid = (path: string, detail: string): Reply => ({
+    status: 400,
+    json: {
+      'validation-errors': [{ request_id: '0', errors: [{ code: 'NotSupportedChoice', path, detail }] }],
+      title: 'Bad Request',
+      status: 400,
+      detail: 'Request validation failed',
+    },
+  })
 
   function exchange({ body, origin, renamed }: Ctx): Reply {
     if (!isObject(body)) return hinted(400, 'Check the `client_id` parameter')
@@ -232,6 +253,13 @@ export function createSignIn(settings: SignInSettings, world: World): SignInServ
       const grant = accessKeys.get(key)
       /* The access key of a step dies as soon as its refresh key is exchanged. */
       return grant !== undefined && !grant.chain.isRemoved && grant.step === grant.chain.step
+    },
+    disposable(method, path, withKey) {
+      const uuid = PAGE_TOKEN.exec(path)?.groups?.uuid
+      if (method !== 'GET' || uuid === undefined) return undefined
+      if (withKey) return invalid('headers', 'Only web client allowed.')
+      if (uuid !== clientId) return invalid('client_uuid', 'Integration not installed in account.')
+      return { status: 200, json: { token: this.pageToken() } }
     },
     answer(ctx, method, headers) {
       if (method === 'POST' && ctx.path === '/oauth2/access_token') return exchange(ctx)

@@ -91,7 +91,7 @@ test('what amo would swallow is refused before anything is sent', async () => {
   expect(await refusalOf(own.jobs.responsible('leads', [10], 77))).toMatchObject({ kind: 'not_found' })
   expect(await refusalOf(own.jobs.fields('contacts', [20], { 600: '375290000001' }))).toMatchObject({
     kind: 'invalid',
-    faults: [{ path: 'fields.600', code: 'not_in_job' }],
+    faults: [{ path: 'fields.600', code: 'not_in_job', name: 'Phone' }],
   })
   /* A filter without a word would take every deal of the account. */
   expect(await refusalOf(own.jobs.remove('leads', { filter: {} }))).toMatchObject({ kind: 'invalid' })
@@ -161,7 +161,8 @@ test('a wait ends with the signal of the client', async () => {
   const job = await createPrivate(amo.with({ signal: controller.signal })).jobs.tags('leads', [10], { add: ['Y'] })
   const waiting = job!.wait()
   controller.abort(new Error('stop'))
-  expect(await waiting.catch((error: unknown) => error)).toEqual(new Error('stop'))
+  /* The job has been started: that it ends is not known. */
+  expect(await refusalOf(waiting)).toMatchObject({ kind: 'unknown_outcome' })
 })
 
 test('tasks are closed, handed over and deleted; the ones kept are told', async () => {

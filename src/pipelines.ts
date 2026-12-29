@@ -1,12 +1,16 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readAll, readList } from './answers.ts'
 import type { Directory } from './directory.ts'
+import type { Turns } from './entities.ts'
 import { AmoError, isAmoError } from './errors.ts'
-import { checked, checkId, getOne, removeOne, saysNothing, writeMany, writeOne } from './requests.ts'
-import { listOf, pipelineShape, stageShape } from './shapes.ts'
+import { afterWrite, checked, checkId, getNamed, removeOne, saysNothing, writeMany, writeOne } from './requests.ts'
+import { listOf, selfLinks } from './shapes/common.ts'
+import { pipelineShape, stageShape } from './shapes/setup.ts'
+import { extra, softObject } from './shapes/soft.ts'
+import { sorted } from './sorted.ts'
 import { keepable } from './text.ts'
-import type { Parts, Transport } from './transport.ts'
+import type { Answer, Parts, Transport } from './transport.ts'
 
 /* PIPELINES, THEIR STAGES AND THE REASONS A DEAL IS LOST FOR. Every write of a pipeline tells the directory that its
    pipelines are old. What amo does otherwise than its reference says stands in docs/facts.md, «Pipelines and stages». */
@@ -106,18 +110,22 @@ export type PipelineChange = z.input<typeof pipelineChange>
 export type StageInput = z.input<typeof stageInput>
 export type StageChange = z.input<typeof stageChange>
 
-const description = z.looseObject({ id: z.int(), level: z.string(), description: z.string() })
-const stageDetails = z.looseObject({
+const description = softObject({ id: z.int(), level: z.string(), description: z.string() })
+const stageDetails = softObject({
   ...stageShape.shape,
-  is_editable: z.boolean().nullish(),
+  account_id: extra(z.int()),
+  _links: selfLinks,
+  is_editable: extra(z.boolean().nullable()),
   /** Asked for by `{ descriptions: true }`. */
   descriptions: listOf(description).nullish(),
 })
 export type StageDetails = z.infer<typeof stageDetails>
 
-const pipelineDetails = z.looseObject({
+const pipelineDetails = softObject({
   ...pipelineShape.shape,
-  _embedded: z.looseObject({ statuses: z.array(stageDetails).min(1) }),
+  account_id: extra(z.int()),
+  _links: selfLinks,
+  _embedded: softObject({ statuses: z.array(stageDetails).min(1) }),
 })
 export type PipelineDetails = z.infer<typeof pipelineDetails>
 
@@ -135,10 +143,11 @@ export interface Stages {
   /**
    * `null`: nothing was named and nothing sent. amo takes a change for the whole stage, so it is read first and sent with
    * what is not named. A stage whose colour no write takes back (`invalid`, `color` `unwritable`) is changed only with a
-   * `color` named. The incoming and the closed stages cannot be changed.
+   * `color` named. The incoming and the closed stages cannot be changed. Changes of one stage by one client wait for each
+   * other; **between programs the last one wins with all it has read**.
    */
   update: (id: number, change: StageChange) => Promise<StageDetails | null>
-  /** `false`: there was none. **Deals in the stage are moved to another one without a word.** */
+  /** `false`: there was none. **Deals in the stage are moved to the first ordinary stage without a word.** */
   remove: (id: number) => Promise<boolean>
 }
 
@@ -151,14 +160,25 @@ export interface Pipelines {
    */
   create: (input: PipelineInput) => Promise<PipelineDetails>
   createMany: (inputs: readonly PipelineInput[]) => Promise<PipelineDetails[]>
-  /** `null`: nothing was named and nothing sent. */
+  /** `null`: nothing was named and nothing sent. **The answer lacks the incoming stage**, `get` has it. */
   update: (id: number, change: PipelineChange) => Promise<PipelineDetails | null>
-  /** `false`: there was none. One that holds deals is refused (`invalid`), and so is the last one. */
+  /**
+   * `false`: there was none. One that holds deals is refused (`invalid`, `has_leads`), and so is the last one
+   * (`last_pipeline`); **one whose deals lie in the bin is removed**, and removing the main one **makes another the main
+   * one** without a word.
+   */
   remove: (id: number) => Promise<boolean>
   stages: (pipelineId: number) => Stages
 }
 
-const reasonShape = z.looseObject({ id, name: z.string(), sort: z.int(), created_at: z.int(), updated_at: z.int() })
+const reasonShape = softObject({
+  id,
+  name: z.string(),
+  sort: z.int(),
+  created_at: z.int(),
+  updated_at: z.int(),
+  _links: selfLinks,
+})
 export type LossReason = z.infer<typeof reasonShape>
 
 const reasonInput = z.strictObject({ name, sort: z.int().min(1).max(100_000).optional() })
@@ -219,11 +239,10 @@ async function removeKnown(
 /* A new pipeline with its stages in the order they were named, and what is left to write of each. amo keeps no
    description of a creation, so it is written stage by stage after it. */
 function planned({ statuses, ...input }: z.output<typeof pipelineInput>) {
-  const own = statuses
+  const placed = statuses
     .filter((stage) => stage.id === undefined)
     .map((stage, index) => ({ stage, place: stage.sort ?? (index + 1) * 10 }))
-    .toSorted((a, b) => a.place - b.place)
-    .map(({ stage }) => stage)
+  const own = sorted(placed, (a, b) => a.place - b.place).map(({ stage }) => stage)
   const closed = statuses.filter((stage) => stage.id !== undefined)
   return {
     body: {
@@ -245,7 +264,7 @@ function planned({ statuses, ...input }: z.output<typeof pipelineInput>) {
 export function createLossReasons(transport: Transport): LossReasons {
   const get = async (reason: number): Promise<LossReason | null> => {
     checkId(REASON, reason)
-    return getOne(transport, REASON, reasonShape, { path: { id: reason } })
+    return getNamed(transport, REASON, reasonShape, { path: { id: reason } })
   }
   async function createMany(inputs: readonly LossReasonInput[]): Promise<LossReason[]> {
     const body = checked(ADD_REASON, z.array(reasonInput), inputs)
@@ -267,18 +286,16 @@ export function createLossReasons(transport: Transport): LossReasons {
       checkId(EDIT_REASON, reason)
       const asked = checked(EDIT_REASON, reasonChange, change)
       if (saysNothing(asked)) return null
+      const missing = () =>
+        new AmoError('not_found', { operation: EDIT_REASON, faults: [{ path: 'id', code: 'not_found' }] })
       /* A change without the name is refused. */
       const known = asked.name === undefined ? await get(reason) : null
+      if (asked.name === undefined && known === null) throw missing()
       const body = { ...asked, name: asked.name ?? known?.name }
       try {
         return await writeOne(transport, EDIT_REASON, reasonShape, { path: { id: reason }, body })
       } catch (error) {
-        if (isNoSuchId(error) && (await get(reason)) === null)
-          throw new AmoError('not_found', {
-            operation: EDIT_REASON,
-            status: 400,
-            faults: [{ path: 'id', code: 'not_found' }],
-          })
+        if (isNoSuchId(error) && (await get(reason)) === null) throw missing()
         throw error
       }
     },
@@ -295,12 +312,19 @@ function refuseClosed(operation: string, stageId: number): void {
   if (isClosed(stageId)) throw new AmoError('invalid', { operation, faults: [{ path: 'id', code: 'not_editable' }] })
 }
 
-export function createPipelines(transport: Transport, directory: Directory): Pipelines {
+/* An account without a pipeline does not exist, and a pipeline without stages neither: an empty list is amo failing. */
+function readSome<T>(shape: z.ZodType<T>, operation: string, key: string, answer: Answer): T[] {
+  const { elements } = readList(key, operation, answer)
+  if (elements.length === 0) throw new AmoError('unavailable', { operation, status: answer.status })
+  return readAll(shape, operation, answer, elements)
+}
+
+export function createPipelines(transport: Transport, directory: Directory, turns: Turns): Pipelines {
   const forget = () => directory.forget('pipelines')
 
   const get = async (pipelineId: number): Promise<PipelineDetails | null> => {
     checkId(GET, pipelineId)
-    return getOne(transport, GET, pipelineDetails, { path: { id: pipelineId } })
+    return getNamed(transport, GET, pipelineDetails, { path: { id: pipelineId } })
   }
 
   function stages(pipeline_id: number): Stages {
@@ -309,7 +333,35 @@ export function createPipelines(transport: Transport, directory: Directory): Pip
 
     const getStage = async (stageId: number, options?: StageReading): Promise<StageDetails | null> => {
       checkId(GET_STAGE, stageId)
-      return getOne(transport, GET_STAGE, stageDetails, { path: at(stageId), query: withDescriptions(options) })
+      return getNamed(transport, GET_STAGE, stageDetails, { path: at(stageId), query: withDescriptions(options) })
+    }
+    const queueOf = (stageId: number) => `stage ${pipeline_id} ${stageId}`
+    async function changeStage(stageId: number, asked: z.output<typeof stageChange>): Promise<StageDetails> {
+      const current = await getStage(stageId, { descriptions: true })
+      if (!current)
+        throw new AmoError('not_found', { operation: EDIT_STAGE, faults: [{ path: 'id', code: 'not_found' }] })
+      if (current.type === 1)
+        throw new AmoError('invalid', { operation: EDIT_STAGE, faults: [{ path: 'id', code: 'not_editable' }] })
+      const color = asked.color ?? current.color
+      if (!colour.safeParse(color).success)
+        throw new AmoError('invalid', { operation: EDIT_STAGE, faults: [{ path: 'color', code: 'unwritable' }] })
+      const descriptions = asked.descriptions?.flatMap(({ id: given, level: whose, description: words }) => {
+        const known = given ?? current.descriptions?.find((one) => one.level === whose)?.id
+        /* An empty text takes the description away; there is nothing to take where there is none. */
+        if (words === null) return known === undefined ? [] : [{ id: known, level: whose, description: '' }]
+        return [{ id: known, level: whose, description: words }]
+      })
+      const body = {
+        name: asked.name ?? current.name,
+        sort: asked.sort ?? current.sort,
+        color,
+        descriptions: descriptions?.length ? descriptions : undefined,
+      }
+      try {
+        return await writeOne(transport, EDIT_STAGE, stageDetails, { path: at(stageId), body })
+      } finally {
+        await forget()
+      }
     }
     async function createStages(inputs: readonly StageInput[]): Promise<StageDetails[]> {
       const asked = checked(ADD_STAGE, z.array(stageInput), inputs)
@@ -329,7 +381,7 @@ export function createPipelines(transport: Transport, directory: Directory): Pip
     return {
       async all(options) {
         const answer = await transport.send(STAGES, { path: { pipeline_id }, query: withDescriptions(options) })
-        return readAll(stageDetails, STAGES, answer, readList('statuses', STAGES, answer).elements)
+        return readSome(stageDetails, STAGES, 'statuses', answer)
       },
       get: getStage,
       async create(input) {
@@ -341,39 +393,18 @@ export function createPipelines(transport: Transport, directory: Directory): Pip
         refuseClosed(EDIT_STAGE, stageId)
         const asked = checked(EDIT_STAGE, stageChange, change)
         if (saysNothing(asked)) return null
-        const current = await getStage(stageId, { descriptions: true })
-        if (!current)
-          throw new AmoError('not_found', { operation: EDIT_STAGE, faults: [{ path: 'id', code: 'not_found' }] })
-        if (current.type === 1)
-          throw new AmoError('invalid', { operation: EDIT_STAGE, faults: [{ path: 'id', code: 'not_editable' }] })
-        const color = asked.color ?? current.color
-        if (!colour.safeParse(color).success)
-          throw new AmoError('invalid', { operation: EDIT_STAGE, faults: [{ path: 'color', code: 'unwritable' }] })
-        const descriptions = asked.descriptions?.flatMap(({ id: given, level: whose, description: words }) => {
-          const known = given ?? current.descriptions?.find((one) => one.level === whose)?.id
-          /* An empty text takes the description away; there is nothing to take where there is none. */
-          if (words === null) return known === undefined ? [] : [{ id: known, level: whose, description: '' }]
-          return [{ id: known, level: whose, description: words }]
-        })
-        const body = {
-          name: asked.name ?? current.name,
-          sort: asked.sort ?? current.sort,
-          color,
-          descriptions: descriptions?.length ? descriptions : undefined,
-        }
-        try {
-          return await writeOne(transport, EDIT_STAGE, stageDetails, { path: at(stageId), body })
-        } finally {
-          await forget()
-        }
+        /* Read and written whole: two changes of one stage must not pass each other. */
+        return turns(queueOf(stageId), () => changeStage(stageId, asked))
       },
       async remove(stageId) {
         refuseClosed(REMOVE_STAGE, stageId)
-        try {
-          return await removeKnown(transport, REMOVE_STAGE, { path: at(stageId) }, () => getStage(stageId))
-        } finally {
-          await forget()
-        }
+        return turns(queueOf(stageId), async () => {
+          try {
+            return await removeKnown(transport, REMOVE_STAGE, { path: at(stageId) }, () => getStage(stageId))
+          } finally {
+            await forget()
+          }
+        })
       },
     }
   }
@@ -386,23 +417,29 @@ export function createPipelines(transport: Transport, directory: Directory): Pip
         shape: pipelineDetails,
         body: plans.map((plan) => plan.body),
       })
-      for (const [index, pipeline] of made.entries()) {
-        const statuses = pipeline._embedded.statuses
-        const own = statuses
-          .filter((stage) => stage.type !== 1 && !isClosed(stage.id))
-          .toSorted((a, b) => a.sort - b.sort)
-        for (const [place, stage] of own.entries()) {
-          const descriptions = plans[index]?.descriptions[place]
-          if (!descriptions) continue
-          const body = { name: stage.name, sort: stage.sort, color: stage.color, descriptions }
-          // oxlint-disable-next-line no-await-in-loop -- one after another, as the budget would have them anyway
-          statuses[statuses.indexOf(stage)] = await writeOne(transport, EDIT_STAGE, stageDetails, {
-            path: { pipeline_id: pipeline.id, id: stage.id },
-            body,
-          })
+      const describe = async () => {
+        for (const [index, pipeline] of made.entries()) {
+          const statuses = pipeline._embedded.statuses
+          const open = statuses.filter((stage) => stage.type !== 1 && !isClosed(stage.id))
+          const own = sorted(open, (a, b) => a.sort - b.sort)
+          for (const [place, stage] of own.entries()) {
+            const descriptions = plans[index]?.descriptions[place]
+            if (!descriptions) continue
+            const body = { name: stage.name, sort: stage.sort, color: stage.color, descriptions }
+            // oxlint-disable-next-line no-await-in-loop -- one after another, as the budget would have them anyway
+            statuses[statuses.indexOf(stage)] = await writeOne(transport, EDIT_STAGE, stageDetails, {
+              path: { pipeline_id: pipeline.id, id: stage.id },
+              body,
+            })
+          }
         }
+        return made
       }
-      return made
+      return await afterWrite(
+        ADD,
+        describe,
+        made.map((pipeline) => pipeline.id),
+      )
     } finally {
       await forget()
     }
@@ -410,8 +447,7 @@ export function createPipelines(transport: Transport, directory: Directory): Pip
 
   return {
     async all() {
-      const answer = await transport.send(LIST)
-      return readAll(pipelineDetails, LIST, answer, readList('pipelines', LIST, answer).elements)
+      return readSome(pipelineDetails, LIST, 'pipelines', await transport.send(LIST))
     },
     get,
     async create(input) {
@@ -437,6 +473,13 @@ export function createPipelines(transport: Transport, directory: Directory): Pip
       checkId(REMOVE, pipelineId)
       try {
         return await removeKnown(transport, REMOVE, { path: { id: pipelineId } }, () => get(pipelineId))
+      } catch (error) {
+        /* amo's words for the last one are not known: a refusal without a name, and no other pipeline there. */
+        if (!isAmoError(error, 'invalid') || error.faults.length > 0) throw error
+        const all = readSome(pipelineDetails, LIST, 'pipelines', await transport.send(LIST))
+        if (all.length > 1) throw error
+        const faults = [{ path: '', code: 'last_pipeline' }]
+        throw new AmoError('invalid', { operation: REMOVE, status: error.status, faults })
       } finally {
         await forget()
       }

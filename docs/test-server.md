@@ -1,6 +1,6 @@
 # The test server
 
-`@mttzzz/amo/test` is a server that behaves like amo, traps included. It runs in Bun and in Node on a free port of 127.0.0.1, for any program that speaks API v4: a portal, a widget emulator, a document engine, or a client of this library. What it does in the normal course follows `docs/facts.md`.
+`@mttzzz/amo/test` is a server that behaves like amo, traps included. It runs in Bun, and in Node where the package is loaded by `tsx` or bundled in ([README](../README.md)), on a free port of 127.0.0.1, for any program that speaks API v4: a portal, a widget emulator, a document engine, or a client of this library. What it does in the normal course follows `docs/facts.md`.
 
 ## Start
 
@@ -16,6 +16,29 @@ server.keys = ['secret'] // only these bearer keys; by default any key is accept
 Beside the seed, `startAmo` takes `now` (seconds or a function, for tests that stand still), `port`, `perSecond` (above it an honest 429, a sliding second of real time) and `keepAlive`. `server.close()` also kills open connections.
 
 Every answer closes its connection. With `keepAlive: true` connections are kept, as amo keeps them, and what a client then repeats by itself is seen in `server.requests`: Bun sends a DELETE again when a kept connection closes without an answer, unless it asked `keepalive: false`.
+
+## Signing in
+
+`server.signIn` is amo's side of an integration: the installation, the exchange of keys, the removal. An exchange goes by the address of the account (`example.amocrm.ru`), never by `server.origin`, so whoever signs in takes `server.fetch`:
+
+```ts
+import { createAmo } from '@mttzzz/amo'
+import { createMemoryStore, createOAuth, createTokens } from '@mttzzz/amo/oauth'
+
+await using server = await startAmo({ leads: [{ id: 1001 }] })
+const { clientId, clientSecret, redirectUri } = server.signIn // your own: `startAmo({ signIn: { clientId, … } })`
+const oauth = createOAuth({ clientId, clientSecret, redirectUri, fetch: server.fetch })
+
+const installed = oauth.readInstalled(server.signIn.install('state-1'))! // what amo brings to `redirectUri`
+const pair = await oauth.exchangeCode(installed.origin, installed.code)
+const store = createMemoryStore(pair)
+const tokens = createTokens({ oauth, store, writes: 'on' })
+const amo = createAmo({ origin: pair.origin, tokens, fetch: server.fetch })
+```
+
+- Once a pair has been given out, only its keys (and `server.keys`) are accepted. `server.signIn.pageToken()` and `botToken()` are what amo signs for `readPageToken` and `readBotToken`.
+- **Removal:** `await oauth.readRemoved(server.signIn.remove())` is `{ account_id: 1 }` and every key is dead: `tokens.refresh()` answers `null`, `store.ended` is `'removed'`.
+- **A client that has moved:** `server.trap('renamed')`. The old address answers 401 «Account not found», the lookup by the key names `renamed.amocrm.ru`, which works. A client over `createTokens` follows it and writes the new address into the store; without `writes: 'on'` there, or with `{ get: () => key }`, the request fails with `moved`, and `movedTo` says where.
 
 ## Without a port
 
@@ -52,37 +75,37 @@ const remove = server.trap('empty_200', { on: 'GET /api/v4/leads', times: 1 })
 
 `on` is `'*'` (default) or a method and a path pattern (`'GET /api/v4/{entity_type}/notes'`); without `times` a trap stays until `remove()`. An unknown name or address throws. `TRAPS` holds each trap with what amo does and when it is met.
 
-| Trap                                      | What happens                                                                                     |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `empty_200`                               | 200 with an empty body; the work is done                                                         |
-| `null_200`                                | 200 with the JSON `null`; the work is done                                                       |
-| `html`                                    | 200 with an HTML page; nothing done                                                              |
-| `broken_json`                             | half of the JSON                                                                                 |
-| `cut_off`                                 | the connection breaks in the middle of the answer                                                |
-| `hang`                                    | never answers                                                                                    |
-| `no_answer` / `lost_answer`               | the connection is closed, before / after the work                                                |
-| `gateway_timeout`                         | the work is done, the answer is 504; `wait` ms before it                                         |
-| `unavailable`                             | 502 or `status`; nothing done                                                                    |
-| `limited`, `blocked`, `invalid_scope`     | 429 without `Retry-After`, 403, 403 «Invalid scope»                                              |
-| `false_402`, `not_paid`                   | 402                                                                                              |
-| `over_plan`                               | writes refused: «Not enough rights», «Payment Required», «Код ошибки 205»                        |
-| `try_again`                               | 400 «Возникла системная ошибка…»                                                                 |
-| `file_not_found`                          | 404 «File not found.» as JSON, though the thing is there; nothing done                           |
-| `no_words`                                | 400 with an empty body; nothing done                                                             |
-| `no_list`, `bad_element`                  | a list is missing, or one `id` in it is a string (`id: 'missing'`: absent)                       |
-| `short_page`, `foreign_next`, `same_page` | a short page without `next`, `next` on a foreign host, `page` ignored                            |
-| `filters_ignored`                         | everything is returned                                                                           |
-| `accepted_202`                            | a write answers 202 and is never done; `done: 'later'`: after the next request                   |
-| `key_refused_here`                        | 401 «Access denied.» to the method it is set `on`; the key is good to `GET /account`             |
-| `ip_refused`                              | 401 to everything, the exchange of keys too: the request comes from an address not let in        |
-| `admin_only`                              | 403 «Admin access only» to users: the key's person is no administrator                           |
-| `switched_off`                            | refused with amo's words for a function that is off (`text`, `status`)                           |
-| `renamed`                                 | 401 `x-error: Account not found`; `/oauth2/account/subdomain` names the new address, which works |
-| `quota_full`                              | 402 «Upload limit exceeded» to a new upload: a person's token at a full Drive                    |
-| `session_gone`                            | the upload session is forgotten: 404 to its part                                                 |
-| `call_not_found`                          | a call: 400 «Entity not found» (263) although the card is there, as for a contact just made      |
-| `heavy_range`                             | a range of time wider than `wider` seconds (a day) never answers; with `status` it answers that  |
-| `loose_seconds`                           | events of one second are ordered anew for every depth of a page: pages overlap and lose some     |
+| Trap                                      | What happens                                                                                                  |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `empty_200`                               | 200 with an empty body; the work is done                                                                      |
+| `null_200`                                | 200 with the JSON `null`; the work is done                                                                    |
+| `html`                                    | 200 with an HTML page; nothing done                                                                           |
+| `broken_json`                             | half of the JSON                                                                                              |
+| `cut_off`                                 | the connection breaks in the middle of the answer                                                             |
+| `hang`                                    | never answers                                                                                                 |
+| `no_answer` / `lost_answer`               | the connection is closed, before / after the work                                                             |
+| `gateway_timeout`                         | the work is done, the answer is 504; `wait` ms before it                                                      |
+| `unavailable`                             | 502 or `status`; nothing done                                                                                 |
+| `limited`, `blocked`, `invalid_scope`     | 429 without `Retry-After`, 403, 403 «Invalid scope»                                                           |
+| `false_402`, `not_paid`                   | 402                                                                                                           |
+| `over_plan`                               | writes refused: «Not enough rights», «Payment Required», «Код ошибки 205»; a PATCH of several names each deal |
+| `try_again`                               | 400 «Возникла системная ошибка…»                                                                              |
+| `file_not_found`                          | 404 «File not found.» as JSON, though the thing is there; nothing done                                        |
+| `no_words`                                | 400 with an empty body; nothing done                                                                          |
+| `no_list`, `bad_element`                  | a list is missing, or one `id` in it is a string (`id: 'missing'`: absent)                                    |
+| `short_page`, `foreign_next`, `same_page` | a short page without `next`, `next` on a foreign host, `page` ignored                                         |
+| `filters_ignored`                         | everything is returned                                                                                        |
+| `accepted_202`                            | a write answers 202 and is never done; `done: 'later'`: after the next request                                |
+| `key_refused_here`                        | 401 «Access denied.» to the method it is set `on`; the key is good to `GET /account`                          |
+| `ip_refused`                              | 401 to everything, the exchange of keys too: the request comes from an address not let in                     |
+| `admin_only`                              | 403 «Admin access only» to users: the key's person is no administrator                                        |
+| `switched_off`                            | refused with amo's words for a function that is off (`text`, `status`)                                        |
+| `renamed`                                 | 401 `x-error: Account not found`; `/oauth2/account/subdomain` names the new address, which works              |
+| `quota_full`                              | 402 «Upload limit exceeded» to a new upload: a person's token at a full Drive                                 |
+| `session_gone`                            | the upload session is forgotten: 404 to its part                                                              |
+| `call_not_found`                          | a call: 400 «Entity not found» (263) although the card is there, as for a contact just made                   |
+| `heavy_range`                             | a range of time wider than `wider` seconds (a day) never answers; with `status` it answers that               |
+| `loose_seconds`                           | events of one second are ordered anew for every depth of a page: pages overlap and lose some                  |
 
 ## Cards
 
@@ -90,7 +113,7 @@ The filter of a list by custom fields is refused («Invalid filter for current a
 
 ## Drive
 
-The same server is Drive: `drive_url` of its account is its own address, unless the seed names another. It holds sessions, parts, files with versions and the bin, links that need no key (after a minute of the account's clock they move to a storage address that lives two days, also past a deletion), and the files of cards. It misleads as Drive does: a part sent twice is appended (only the last is refused the second time, 409), an unknown filter is ignored, a PUT of a file in the bin or of a uuid in capitals is accepted and ties nothing, the answer to an upload names a second before the one the file is kept with. A key whose claims lack `files` hears 401 of Drive and 403 «Invalid scope» of the card files.
+The same server is Drive: `drive_url` of its account is its own address, unless the seed names another. It holds sessions, parts, files with versions and the bin, links that need no key (after a minute of the account's clock they move to a storage address that lives two days, also past a deletion), and the files of cards. It misleads as Drive does: a part sent twice is appended (only the last is refused the second time, 409), an unknown filter is ignored, a PUT of a file in the bin or of a uuid in capitals is accepted and ties nothing, the answer to an upload names a second before the one the file is kept with. A key whose claims lack `files` hears 401 of Drive and 403 «Invalid scope» of the card files. With `page: true` an employee lacks no right: `POST /ajax/v4/files/issue_token` gives a token of four hours, Drive takes it in `X-Auth-Token` alone (a dead one is 401), and it is held to the quota; `server.world.drive.pageTokens` are those given.
 
 ```ts
 await startAmo({
@@ -101,11 +124,15 @@ await startAmo({
 })
 ```
 
-Also `limit` (bytes of the plan), `max_file_size`, and of a file `uuid`, `mime_type`, `created_at`, `created_by` (`external`: a client, `bot`), `deleted`. `server.world.drive` holds `files`, `sessions` and `ties`. There are no buyers: files of a `customers` card answer 404.
+Also `limit` (bytes of the plan), `max_file_size`, and of a file `uuid`, `mime_type`, `created_at`, `created_by` (`external`: a client, `bot`), `deleted`. `server.world.drive` holds `files`, `sessions` and `ties`. Files of buyers are not modelled: those of a `customers` card answer 404.
+
+## Lists and buyers
+
+Lists, their elements and the switch of products; buyers with their mode, purchases, bonus points, statuses, segments and ties; the agents of Amma and Kommo's AI host. Seeds: `catalogs`, `catalogElements`, `productsEnabled`, `customers`, `customerStatuses`, `segments`, `transactions`, `agents`, and `otherFields` for the fields of buyers, segments and lists (`catalog:<id>`). A list is given the fields amo gives one of its kind; buyers are off unless `account.customers_mode` says otherwise.
 
 ## amo's own page addresses
 
-What `@mttzzz/amo/private` calls (`docs/private.md`), misleading as amo does: deleting and restoring (a card takes its tasks and notes into the bin with it), the search of the header, sums, limits, people, the account at once, renaming a source. As at amo they take only `x-requested-with: XMLHttpRequest` and refuse with a page of HTML; forms are read with PHP brackets; traps work there too. Their seeds are `catalogs`, `catalogElements`, `sources`, `limits` and a user's `phone_number`. The key's user deletes what his rights let him: `rights: { leads: { delete: 'M' } }` keeps the deals of others.
+What `@mttzzz/amo/private` calls (`docs/private.md`), misleading as amo does: deleting and restoring (a card takes its tasks and notes into the bin with it), the search of the header, sums, limits, people, the account at once, renaming a source. As at amo they take only `x-requested-with: XMLHttpRequest` and refuse with a page of HTML; forms are read with PHP brackets; traps work there too. Their seeds are `catalogs`, `catalogElements`, `sources`, `limits` and a user's `phone_number`. The key's user deletes what his rights let him: `rights: { leads: { delete: 'M' } }` keeps the deals of others. The token of the page asked past its cache (`disposable_token`) is signed for `server.signIn.clientId`, and a request with a key is refused it.
 
 ## Sources, buttons, bots, templates, talks, short links, webhooks, chats
 
@@ -128,8 +155,8 @@ await startAmo({
 
 ## Notes, tasks, calls, events
 
-The lists, writes and refusals of notes (of buyers too, unless `customers_mode` is `disabled`) and tasks, `POST /api/v4/calls`, the window of a call, and events. Writes of deals, contacts, companies, notes and tasks make events (`server.world.events`); a seed may add its own. It misleads as amo does: new notes for several cards of which one is missing write the others and refuse; a change of several tasks leaves the missing out of a 200; a result for a task completed this very second is «Task not modified» (with a standing `now`: whenever it was completed at that moment).
+The lists, writes and refusals of notes (of buyers too, unless `customers_mode` is `disabled`) and tasks, `POST /api/v4/calls`, the window of a call, and events. Writes of deals, contacts, companies, notes and tasks make events (`server.world.events`); a seed may add its own. It misleads as amo does: new notes for several cards of which one is missing write the others and refuse; a change of several tasks leaves the missing out of a 200; a result for a task completed this very second is «Task not modified», of that one alone, the others of a batch written (with a standing `now`: whenever it was completed at that moment).
 
 ## Not there yet
 
-Webhooks as their sender and OAuth. Addresses that are not there answer 501 and say so in the console, so that a gap here does not pass for an answer of amo.
+Webhooks as their sender. Addresses that are not there answer 501 and say so in the console, so that a gap here does not pass for an answer of amo.

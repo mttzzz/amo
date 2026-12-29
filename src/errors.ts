@@ -14,7 +14,7 @@ export type AmoErrorKind =
   /** A function that is off in this account, not paid, or not for this integration; `faults[0].path` names the switch:
    *  `customers`, `customers_mode`, `api_filter`, `widget`, `channel` (no channel of chats, or the account is not connected
    *  to it), `waba` (no source of the integration is a WhatsApp Business one), `bot` (the bot asked to run is switched
-   *  off). */
+   *  off), `amma` (the plan has no Amma, amoCRM's assistant), `ai` (Kommo's AI, asked with an account of amoCRM). */
   | 'switched_off'
   /** There is no such thing (a read by id answers `null` instead). */
   | 'not_found'
@@ -39,6 +39,8 @@ export interface Fault {
   code: string
   /** How many characters fit, when the fault is the length. */
   max?: number
+  /** Of a fault in the value of a custom field: the field as the account calls it, for a person; `path` has its id or code. */
+  name?: string
 }
 
 interface Details {

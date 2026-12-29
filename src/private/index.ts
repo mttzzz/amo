@@ -1,8 +1,12 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import type { Directory } from '../directory.ts'
 import { AmoError } from '../errors.ts'
+import { everyOf } from '../pages.ts'
+import { checkId } from '../requests.ts'
+import { softObject } from '../shapes/soft.ts'
+import { keepable } from '../text.ts'
 import type { Transport } from '../transport.ts'
 import { type AccountAtOnce, type Employee, readAccount, readPeople } from './account.ts'
 import { createPageChats, type PageChats } from './chats.ts'
@@ -21,11 +25,14 @@ import { createIncomingBatch, type IncomingBatch } from './unsorted.ts'
 /* WHAT AMO'S OWN PAGE USES AND NO DOCUMENT PROMISES. An integration's key opens it all. It may change any day: then the
    answer does not fit its shape and the call fails aloud. When each was last seen working: docs/private.md. */
 
-const found = z.object({
-  /** How many there are; `items` holds the first five. */
-  total: z.number(),
-  items: z.array(z.looseObject({ id: z.int().positive(), name: z.string().nullable() })),
-})
+const found = z
+  .object({
+    /** How many there are; `items` holds the first five. */
+    total: z.number(),
+    items: z.array(softObject({ id: z.int().positive(), name: z.string().nullable() })),
+  })
+  /* Found but not told is a changed shape, not nothing. */
+  .refine(({ total, items }) => total === 0 || items.length > 0, { path: ['items'] })
 const FOUND_NOTHING = { total: 0, items: [] }
 const foundShape = z.object({
   response: z
@@ -128,7 +135,7 @@ export function createPrivate({ transport, directory }: { transport: Transport; 
   const jobs = createJobs(transport, directory)
   return {
     ...createSetup(transport, directory),
-    duplicates: createDuplicates(transport),
+    duplicates: createDuplicates(transport, directory),
     jobs,
     tasks: createPageTasks(transport, jobs, remove),
     unsorted: createIncomingBatch(transport, directory),
@@ -140,7 +147,18 @@ export function createPrivate({ transport, directory }: { transport: Transport; 
     remove,
     async restore(what, ids) {
       if (ids.length === 0) return 0
-      const answer = await transport.send(RESTORE, { path: { what: IN_BIN[what] }, form: { 'IDS[]': ids } })
+      for (const id of ids) checkId(RESTORE, id, 'ids')
+      /* To amo contacts and companies are one table: only those lying in the bin of this kind are brought back. */
+      const binned = await everyOf(transport, {
+        operation: `GET /api/v4/${what}`,
+        key: what,
+        shape: softObject({ id: z.int() }),
+        parts: { query: { with: 'only_deleted', 'filter[id][]': ids } },
+        fits: ({ id }: { id: number }) => ids.includes(id),
+      })
+      if (binned.length === 0) return 0
+      const form = { 'IDS[]': binned.map(({ id }) => id) }
+      const answer = await transport.send(RESTORE, { path: { what: IN_BIN[what] }, form })
       return readBody(z.object({ status: z.literal('OK'), count: z.int() }), RESTORE, answer).count
     },
     async search(term) {
@@ -163,8 +181,9 @@ export function createPrivate({ transport, directory }: { transport: Transport; 
     people: () => readPeople(transport),
     account: () => readAccount(transport),
     async renameSource(id, name) {
-      const answer = await transport.send(SOURCE, { path: { id }, body: { name } })
-      readBody(z.object({ id: z.literal(id), name: z.literal(name) }), SOURCE, answer)
+      const wanted = keepable(name)
+      const answer = await transport.send(SOURCE, { path: { id }, body: { name: wanted } })
+      readBody(z.object({ id: z.literal(id), name: z.literal(wanted) }), SOURCE, answer)
     },
   }
 }
@@ -172,7 +191,7 @@ export function createPrivate({ transport, directory }: { transport: Transport; 
 export type { AccountAtOnce, Employee } from './account.ts'
 export type { CalendarDay, CalendarOptions, CalendarTask } from './calendar.ts'
 export type { ChatHistoryMessage, ChatSession, PageChats } from './chats.ts'
-export type { DuplicateGroup, Duplicates, MergeReceipt, PastMerge } from './duplicates.ts'
+export type { DuplicateGroup, Duplicates, MergeOptions, MergeReceipt, PastMerge } from './duplicates.ts'
 export type { JobState, JobStatus, WaitOptions } from './job.ts'
 export type { Cards, Job, JobOutcome, Jobs, JobTarget, LeadFilter, StageMove, TagChange } from './jobs.ts'
 export type { MailMessage, MailThread, PageMail } from './mail.ts'

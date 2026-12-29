@@ -1,5 +1,7 @@
 import { AmoError } from './errors.ts'
 import type { Page, TimeRange } from './pages.ts'
+import { checkId } from './requests.ts'
+import { sorted } from './sorted.ts'
 
 /* WHAT THE LISTS OF NOTES, TASKS AND EVENTS SHARE: borders of time, and lists asked by many ids. */
 
@@ -15,6 +17,35 @@ export const IDS_AT_ONCE = 250
 
 export function tooMany(operation: string, path: string): never {
   throw new AmoError('invalid', { operation, faults: [{ path, code: 'too_many', max: IDS_AT_ONCE }] })
+}
+
+/**
+ * Everything asked for by its ids, 250 an address; whoever is not in the map does not exist. One that amo gives in a shape
+ * we cannot read is a failure: left out, it would pass for one that does not exist.
+ */
+export async function mapByIds<T extends { id: number }>(
+  operation: string,
+  key: string,
+  ids: readonly number[],
+  listed: (chunk: readonly number[]) => AsyncGenerator<Page<T>, void, void>,
+): Promise<Map<number, T>> {
+  const all = [...new Set(ids)]
+  for (const id of all) checkId(operation, id)
+  const found = new Map<number, T>()
+  const chunks = Array.from({ length: Math.ceil(all.length / IDS_AT_ONCE) }, async (_, index) => {
+    const chunk = all.slice(index * IDS_AT_ONCE, (index + 1) * IDS_AT_ONCE)
+    let left = chunk.length
+    for await (const { items, rejected } of listed(chunk)) {
+      if (rejected.length > 0) {
+        throw new AmoError('unavailable', { operation, faults: [{ path: `_embedded.${key}`, code: 'unreadable' }] })
+      }
+      for (const item of items) found.set(item.id, item)
+      left -= items.length
+      if (left <= 0) break
+    }
+  })
+  await Promise.all(chunks)
+  return found
 }
 
 interface ByIds {
@@ -37,9 +68,9 @@ export function pagesByIds<T, Options extends ByIds>(
   if (entity_id && entity_id.length > IDS_AT_ONCE) tooMany(operation, 'entity_id')
   if (!id || id.length <= IDS_AT_ONCE) return listed(options)
   if (!isById) tooMany(operation, 'id')
-  const sorted = [...new Set(id)].toSorted((a, b) => (direction === 'asc' ? a - b : b - a))
+  const ids = sorted(new Set(id), (a, b) => (direction === 'asc' ? a - b : b - a))
   return (async function* chunks() {
-    for (let at = 0; at < sorted.length; at += IDS_AT_ONCE)
-      yield* listed({ ...options, id: sorted.slice(at, at + IDS_AT_ONCE) })
+    for (let at = 0; at < ids.length; at += IDS_AT_ONCE)
+      yield* listed({ ...options, id: ids.slice(at, at + IDS_AT_ONCE) })
   })()
 }

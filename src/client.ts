@@ -5,28 +5,20 @@ import { type Budget, createBudget, type Priority } from './budget.ts'
 import { type Calls, createCalls } from './calls.ts'
 import { type Catalogs, createCatalogs } from './catalogs.ts'
 import { type ChatTemplates, createChatTemplates } from './chat-templates.ts'
+import { type Companies, type Contacts, createCompanies, createContacts } from './contacts.ts'
 import { createCustomFields, type CustomFields } from './custom-fields.ts'
 import { createCustomers, type Customers } from './customers.ts'
+import { type Asked, createBuyersSwitch } from './customers/switch.ts'
 import { type Cache, createDictionaries, createDirectory, createMemoryCache, type Directory } from './directory.ts'
-import { type ByPhone, createEntities, createTurns, type Entities, type EntityKind, withPhones } from './entities.ts'
+import { createTurns } from './entities.ts'
 import { createEvents, type Events } from './events.ts'
-import {
-  companyChange,
-  type CompanyChange,
-  companyInput,
-  type CompanyInput,
-  contactChange,
-  type ContactChange,
-  contactInput,
-  type ContactInput,
-} from './inputs.ts'
 import { createLeads, type Leads } from './leads.ts'
 import { createNotesOfKind, type NoteEntity, type NotesOfKind } from './notes.ts'
+import { paidTransport } from './paid.ts'
 import { createRoles, createUsers, type Roles, type Users } from './people.ts'
 import { createLossReasons, createPipelines, type LossReasons, type Pipelines } from './pipelines.ts'
 import type { Answer as AnswerOf, Operation, Reference } from './reference/index.ts'
-import type { FieldsOf } from './shapes.ts'
-import { type Company, companyShape, type Contact, contactShape } from './shapes.ts'
+import type { FieldsOf } from './shapes/common.ts'
 import { createShortLinks, type ShortLinks } from './short-links.ts'
 import { createSources, type Sources } from './sources.ts'
 import { createTags, type Tags, type TagsOf } from './tags.ts'
@@ -38,6 +30,7 @@ import {
   type Observation,
   type Parts,
   type Tokens,
+  type AccountKey,
   type Transport,
 } from './transport.ts'
 import { createUnsorted, type Unsorted } from './unsorted.ts'
@@ -86,10 +79,8 @@ type Rest<O extends Operation> = keyof Needed<AllParts<O>> extends never ? [Part
 
 export interface Amo {
   leads: Leads
-  contacts: Entities<Contact, 'leads' | 'catalog_elements' | 'customers', ContactInput, ContactChange> &
-    ByPhone<Contact>
-  companies: Entities<Company, 'contacts' | 'leads' | 'catalog_elements' | 'customers', CompanyInput, CompanyChange> &
-    ByPhone<Company>
+  contacts: Contacts
+  companies: Companies
   /** The tags of a kind of cards; those of one card come with it. */
   tags: (entity_type: TagsOf) => Tags
   tasks: Tasks
@@ -138,46 +129,21 @@ export interface Amo {
 }
 
 /** Ten requests that meet one refusal exchange the key once: a refresh key works a single time. */
-function renewingOnce({ get, renew }: Tokens): Tokens {
-  if (!renew) return { get }
-  const renewals = new Map<string, Promise<string | null>>()
+function renewingOnce(tokens: Tokens): Tokens {
+  if (!tokens.renew) return tokens
+  const renewals = new Map<string, Promise<AccountKey | null>>()
+  /* Not `...tokens`: a store of the project may be an instance of a class. */
   return {
-    get,
+    get: () => tokens.get(),
+    move: tokens.move && ((to) => tokens.move?.(to)),
     renew(stale) {
       const known = renewals.get(stale)
       if (known) return known
-      const renewal = Promise.resolve(renew(stale)).finally(() => renewals.delete(stale))
+      const renewal = Promise.resolve(tokens.renew?.(stale) ?? null).finally(() => renewals.delete(stale))
       renewals.set(stale, renewal)
       return renewal
     },
   }
-}
-
-const CONTACTS: EntityKind<Contact, ContactInput, ContactChange> = {
-  type: 'contacts',
-  operations: {
-    list: 'GET /api/v4/contacts',
-    get: 'GET /api/v4/contacts/{id}',
-    add: 'POST /api/v4/contacts',
-    edit: 'PATCH /api/v4/contacts/{id}',
-    editMany: 'PATCH /api/v4/contacts',
-  },
-  shape: contactShape,
-  newShape: contactInput,
-  changeShape: contactChange,
-}
-const COMPANIES: EntityKind<Company, CompanyInput, CompanyChange> = {
-  type: 'companies',
-  operations: {
-    list: 'GET /api/v4/companies',
-    get: 'GET /api/v4/companies/{id}',
-    add: 'POST /api/v4/companies',
-    edit: 'PATCH /api/v4/companies/{id}',
-    editMany: 'PATCH /api/v4/companies',
-  },
-  shape: companyShape,
-  newShape: companyInput,
-  changeShape: companyChange,
 }
 
 export function createAmo(options: AmoOptions): Amo {
@@ -193,27 +159,31 @@ export function createAmo(options: AmoOptions): Amo {
   const dictionaries = createDictionaries(createTransport({ ...common, attempts: 4, priority: 'high' }), cache, origin)
   /* One queue for every manner of this client: two reads and writes of one card must not pass each other. */
   const turns = createTurns()
+  /* When buyers were last asked about after an empty answer. */
+  const buyersAsked: Asked = { at: Number.NEGATIVE_INFINITY }
 
   function build(manners: CallOptions): Amo {
     const { attempts = 4, priority = 'high', ...rest } = manners
     const transport = createTransport({ ...common, attempts, priority, ...rest })
     const directory = createDirectory(dictionaries, manners.signal)
+    const buyers = () => createBuyersSwitch(transport, directory, buyersAsked).transport
     /* Made when asked for: a project uses few of them. */
     return {
       get leads() {
         return createLeads(transport, directory, turns)
       },
       get contacts() {
-        return withPhones(CONTACTS.operations.list, createEntities(transport, directory, CONTACTS, turns))
+        return createContacts(transport, directory, turns)
       },
       get companies() {
-        return withPhones(COMPANIES.operations.list, createEntities(transport, directory, COMPANIES, turns))
+        return createCompanies(transport, directory, turns)
       },
       get tasks() {
         return createTasks(transport)
       },
-      tags: (entity_type) => createTags(transport, entity_type),
-      notes: (entity_type) => createNotesOfKind(transport, entity_type),
+      /* Those of buyers go over their transport: while buyers are off amo answers with nothing. */
+      tags: (entity_type) => createTags(entity_type === 'customers' ? buyers() : transport, entity_type),
+      notes: (entity_type) => createNotesOfKind(entity_type === 'customers' ? buyers() : transport, entity_type),
       get calls() {
         return createCalls(transport)
       },
@@ -227,10 +197,10 @@ export function createAmo(options: AmoOptions): Amo {
         return createCatalogs(transport, directory)
       },
       get customers() {
-        return createCustomers(transport, directory)
+        return createCustomers(transport, directory, buyersAsked)
       },
       get agents() {
-        return createAgents(transport)
+        return createAgents(paidTransport(transport, directory, 'amma'))
       },
       get ai() {
         return createAi(createTransport({ ...common, origin: AI_ORIGIN, home: origin, attempts, priority, ...rest }))
@@ -261,7 +231,7 @@ export function createAmo(options: AmoOptions): Amo {
       },
       fields: (of) => createCustomFields(transport, directory, of),
       get pipelines() {
-        return createPipelines(transport, directory)
+        return createPipelines(transport, directory, turns)
       },
       get lossReasons() {
         return createLossReasons(transport)

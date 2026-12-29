@@ -1,9 +1,11 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { faultsOf, readAll, readBody, readList } from './answers.ts'
 import { AmoError, isAmoError } from './errors.ts'
 import { reasonOf } from './never-sent.ts'
 import { elementOf } from './refusal.ts'
+import { softObject } from './shapes/soft.ts'
+import { sorted } from './sorted.ts'
 import type { Parts, Transport } from './transport.ts'
 
 /* WHAT MOST METHODS OF AMO ARE: one thing by its id, several new ones, a change. A section of the API is made of these, of
@@ -25,8 +27,24 @@ export function checked<T>(operation: string, shape: z.ZodType<T>, input: unknow
   return data
 }
 
-/** A thing by its id. `null`: there is none; some methods of amo say so by 204, some by 404. */
+/** A thing by its id. `null`: there is none, which most methods of amo say by 204. A 404 there is a fault of amo's. */
 export async function getOne<T>(
+  transport: Transport,
+  operation: string,
+  shape: z.ZodType<T>,
+  parts: Parts,
+): Promise<T | null> {
+  try {
+    const answer = await transport.send(operation, parts)
+    return answer.body === null ? null : readBody(shape, operation, answer)
+  } catch (error) {
+    if (isAmoError(error, 'not_found')) throw new AmoError('unavailable', { operation, status: error.status })
+    throw error
+  }
+}
+
+/** The same of a thing whose absence amo tells by a 404 that names it: «Pipeline not found». */
+export async function getNamed<T>(
   transport: Transport,
   operation: string,
   shape: z.ZodType<T>,
@@ -51,7 +69,7 @@ export const writeOne = async <T>(
 
 /* amo takes no more at once. For cards its gateway gives up after 20 seconds: 50 are wiser (docs/facts.md). */
 const MOST = 250
-const marked = z.looseObject({ request_id: z.coerce.number().int() })
+const marked = softObject({ request_id: z.coerce.number().int() })
 
 function checkSome(operation: string, body: readonly object[], most: number): void {
   if (body.length <= most) return
@@ -119,9 +137,8 @@ export async function writeMany<T>(
   }
   /* amo marks each with its place in the request, and does not promise the order. */
   const places = elements.map((element, index) => marked.safeParse(element).data?.request_id ?? index)
-  const inOrder = elements
-    .map((element, index) => ({ element, place: places[index] ?? index }))
-    .toSorted((a, b) => a.place - b.place)
+  const marks = elements.map((element, index) => ({ element, place: places[index] ?? index }))
+  const inOrder = sorted(marks, (a, b) => a.place - b.place)
   return inOrder.map(({ element }) => readBody(shape, operation, { ...answer, body: element }))
 }
 
@@ -136,7 +153,7 @@ export interface Changed {
   updated_at: number | null
 }
 
-const changed = z.looseObject({ id: z.int().positive(), updated_at: z.int().nullish() })
+const changed = softObject({ id: z.int().positive(), updated_at: z.int().nullish() })
 
 /** Whom a refusal of single ones names: an id, or a place in what was sent (`1.id`). */
 function refusedId(path: string, sent: readonly { id: number }[]): number {
@@ -242,23 +259,43 @@ export async function removeMany(
 
 /**
  * The rest of a chain of writes: something is written already, so whatever fails from here on, the caller's own deadline
- * too, is `unknown_outcome` and never «nothing was done».
+ * too, is `unknown_outcome` and never «nothing was done». `made` are the ids of what stands: each is a fault at `id`.
  */
-export async function afterWrite<T>(operation: string, rest: () => Promise<T>): Promise<T> {
+export async function afterWrite<T>(
+  operation: string,
+  rest: () => Promise<T>,
+  made: readonly (number | string)[] = [],
+): Promise<T> {
   try {
     return await rest()
   } catch (error) {
-    if (isAmoError(error, 'unknown_outcome')) throw error
-    if (!isAmoError(error)) throw new AmoError('unknown_outcome', { operation, reason: reasonOf(error) })
-    const { status, faults, kind } = error
-    throw new AmoError('unknown_outcome', { operation, status, faults, reason: kind })
+    const named = made.map((id) => ({ path: 'id', code: String(id) }))
+    if (!isAmoError(error)) throw new AmoError('unknown_outcome', { operation, faults: named, reason: reasonOf(error) })
+    const { status, faults, kind, reason } = error
+    const isOpen = kind === 'unknown_outcome'
+    if (isOpen && named.length === 0) throw error
+    throw new AmoError('unknown_outcome', {
+      operation: isOpen ? error.operation : operation,
+      status,
+      faults: [...named, ...faults],
+      reason: isOpen ? reason : kind,
+    })
   }
 }
 
-/** Taken away: true, or false when there was nothing any more. */
-export async function removeOne(transport: Transport, operation: string, parts: Parts): Promise<boolean> {
+/**
+ * Taken away: true, or false when there was nothing any more. A 202 is «taken in» and proves nothing done
+ * (`unknown_outcome`), unless the address is one that answers so when it has done it.
+ */
+export async function removeOne(
+  transport: Transport,
+  operation: string,
+  parts: Parts,
+  { done202 = false }: { done202?: boolean } = {},
+): Promise<boolean> {
   try {
-    await transport.send(operation, parts)
+    const { status } = await transport.send(operation, parts)
+    if (status === 202 && !done202) throw new AmoError('unknown_outcome', { operation, status })
     return true
   } catch (error) {
     if (isAmoError(error, 'not_found')) return false

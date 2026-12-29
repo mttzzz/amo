@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readAll, readList } from './answers.ts'
 import { IDS_AT_ONCE, bounded, tooMany } from './by-ids.ts'
@@ -6,6 +6,8 @@ import { AmoError } from './errors.ts'
 import { unescaped } from './notes.ts'
 import { inRange, type Page, pagesOf, rangeQuery, type TimeRange } from './pages.ts'
 import { getOne } from './requests.ts'
+import { selfLinks } from './shapes/common.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import type { Parts, Transport } from './transport.ts'
 
 /* EVENTS: what has happened in the account, newest first and in no other order. Read only; amo writes them. */
@@ -15,50 +17,59 @@ const user = z.int().nonnegative()
 
 /* One change of `value_before` or `value_after`: a list of objects, each with one of these keys, by the type of the event.
    Others are told as they are. */
-const change = z.looseObject({
+const change = softObject({
   /* `lead_status_changed` */
-  lead_status: z.looseObject({ id, pipeline_id: id }).optional(),
+  lead_status: softObject({ id, pipeline_id: id }).optional(),
   /* `customer_status_changed`; not seen by ourselves */
-  customer_status: z.looseObject({ id }).optional(),
+  customer_status: softObject({ id }).optional(),
   /* `entity_responsible_changed` */
-  responsible_user: z.looseObject({ id: user }).optional(),
+  responsible_user: softObject({ id: user }).optional(),
   /* `custom_field_{id}_value_changed`: every change of a field; `enum_id` for fields of options. */
-  custom_field_value: z
-    .looseObject({ field_id: id, field_type: z.int(), enum_id: z.int().nullish(), text: z.string() })
-    .optional(),
+  custom_field_value: softObject({
+    field_id: id,
+    field_type: z.int(),
+    enum_id: z.int().nullish(),
+    text: z.string(),
+    is_masked: extra(z.boolean()),
+  }).optional(),
   /* `sale_field_changed`: the price of a deal. */
-  sale_field_value: z.looseObject({ sale: z.number() }).optional(),
+  sale_field_value: softObject({ sale: z.number(), sale_with_minor_units: extra(z.number().nullable()) }).optional(),
   /* `name_field_changed` */
-  name_field_value: z.looseObject({ name: z.string() }).optional(),
+  name_field_value: softObject({ name: z.string() }).optional(),
   /* `entity_tag_added`, `entity_tag_deleted` */
-  tag: z.looseObject({ name: z.string() }).optional(),
-  /* `entity_linked`, `entity_unlinked`: the key is `link` for both. */
-  link: z.looseObject({ entity: z.looseObject({ type: z.string(), id }) }).optional(),
+  tag: softObject({ name: z.string() }).optional(),
+  /* `entity_linked`, `entity_unlinked`: the key is `link` for both. The type is `false` for an element of a list. */
+  link: softObject({ entity: softObject({ type: z.union([z.string(), z.literal(false)]), id }) }).optional(),
   /* Events of notes, calls and SMS, and `task_result_added`. With `with=note` the text comes too, as it was written. */
-  note: z.looseObject({ id, text: z.string().nullish() }).optional(),
+  note: softObject({ id, text: z.string().nullish() }).optional(),
   /* `task_text_changed` */
-  task: z.looseObject({ text: z.string() }).optional(),
+  task: softObject({ text: z.string() }).optional(),
   /* `task_deadline_changed` */
-  task_deadline: z.looseObject({ timestamp: z.int() }).optional(),
+  task_deadline: softObject({ timestamp: z.int() }).optional(),
   /* `task_type_changed` */
-  task_type: z.looseObject({ id }).optional(),
+  task_type: softObject({ id }).optional(),
   /* Messages of chats; not seen by ourselves. */
-  message: z
-    .looseObject({ id: z.string(), origin: z.string().optional(), talk_id: z.coerce.number().optional() })
-    .optional(),
+  message: softObject({
+    id: z.string(),
+    origin: z.string().optional(),
+    talk_id: z.coerce.number().optional(),
+  }).optional(),
 })
 export type EventChange = z.infer<typeof change>
 
-const linked = z.looseObject({
+const linked = softObject({
   id,
   /** Only when asked by `with`. */
-  name: z.string().nullish(),
-  is_deleted: z.boolean().optional(),
+  name: extra(z.string().nullable()),
+  is_deleted: extra(z.boolean()),
   /** Of a chat message: whose it is, when the event names the deal or the buyer. */
   linked_talk_contact_id: id.optional(),
+  /** Of a contact that lies among the incoming requests, or a deal that does. */
+  is_unsorted: extra(z.boolean()),
+  _links: selfLinks,
 })
 
-const rawEvent = z.looseObject({
+const rawEvent = softObject({
   id: z.string().min(1),
   type: z.string(),
   entity_id: id,
@@ -69,8 +80,15 @@ const rawEvent = z.looseObject({
   created_at: z.int(),
   value_after: z.array(change),
   value_before: z.array(change),
+  account_id: extra(z.int()),
+  /** amo's words for the type of the event, and for that of the thing. */
+  name: extra(z.string().nullable()),
+  entity_type_name: extra(z.string().nullable()),
+  /** The integration that wrote it. */
+  oauth_client_uuid: extra(z.string().nullable()),
+  _links: selfLinks,
   /* For some types of talks amo gives an empty list here. */
-  _embedded: z.looseObject({ entity: z.union([linked, z.array(z.unknown())]).optional() }).optional(),
+  _embedded: softObject({ entity: z.union([linked, z.array(z.unknown())]).optional() }).optional(),
 })
 
 /* The text of an ordinary note, of a key action and of a task result comes with `&`, `<`, `>` and `"` as entities; no
@@ -87,7 +105,7 @@ export const eventShape = rawEvent.transform((event) =>
 )
 export type Event = z.infer<typeof rawEvent>
 
-const eventType = z.looseObject({ key: z.string(), type: z.int(), lang: z.string() })
+const eventType = softObject({ key: z.string(), type: z.int(), lang: z.string() })
 export type EventType = z.infer<typeof eventType>
 
 export type EventEntity = 'lead' | 'contact' | 'company' | 'customer' | 'task' | 'talk' | `catalog_${number}`
@@ -118,7 +136,7 @@ interface Values {
   /** `customer_status_changed`; not seen by ourselves. */
   customers_statuses: readonly { status_id: number }[]
   /** `entity_responsible_changed` */
-  responsible_user_id: readonly number[]
+  responsible_user_id: number | readonly number[]
   /** The options of one field: `type` must be `custom_field_{id}_value_changed` alone. */
   custom_field_values: readonly number[]
   /** The exact value: `custom_field_value_changed`, `sale_field_changed`, `name_field_changed`, `ltv_field_changed`,
@@ -152,7 +170,7 @@ export interface EventOptions extends EventWith {
    *  border, and new events shift the pages, so one may come twice: `/walk` reads them all, each once. */
   created?: TimeRange
   /** At most 10 people; 0 is the robot. A person who is not in the account is refused. */
-  created_by?: readonly number[]
+  created_by?: number | readonly number[]
   entity?: readonly EventEntity[]
   /** At most 10, and only beside exactly one `entity`. */
   entity_id?: readonly number[]
@@ -189,7 +207,9 @@ function valueQuery(side: 'value_before' | 'value_after', filter: EventValue | u
   const key = `filter[${side}]`
   if (filter.value !== undefined) return { [`${key}[value]`]: filter.value }
   /* A list in brackets answers 500: one string with commas is what amo reads. */
-  if (filter.responsible_user_id) return { [`${key}[responsible_user_id]`]: joined(filter.responsible_user_id) }
+  /* 0 is a person too, the robot: only an absent filter is skipped. */
+  if (filter.responsible_user_id !== undefined)
+    return { [`${key}[responsible_user_id]`]: joined([filter.responsible_user_id].flat()) }
   if (filter.custom_field_values) return { [`${key}[custom_field_values]`]: joined(filter.custom_field_values) }
   const [kind, stages] = filter.leads_statuses
     ? (['leads_statuses', filter.leads_statuses] as const)
@@ -207,7 +227,7 @@ function refuse(path: string, code: string, max?: number): never {
   throw new AmoError('invalid', { operation: LIST, faults: [{ path, code, ...(max && { max }) }] })
 }
 
-function check({ id: ids, entity, entity_id, created_by, value_before, value_after }: EventOptions): void {
+function check({ id: ids, entity, entity_id, value_before, value_after }: EventOptions, authors?: number[]): void {
   if (ids && ids.length > IDS_AT_ONCE) tooMany(LIST, 'id')
   for (const [side, filter] of [
     ['value_before', value_before],
@@ -220,7 +240,7 @@ function check({ id: ids, entity, entity_id, created_by, value_before, value_aft
   if (entity_id && entity_id.length > AT_ONCE) refuse('entity_id', 'too_many', AT_ONCE)
   /* amo takes 0 for «no filter» and gives everything. */
   if (entity_id?.some((one) => !(one > 0))) refuse('entity_id', 'wrong_kind')
-  if (created_by && created_by.length > AT_ONCE) refuse('created_by', 'too_many', AT_ONCE)
+  if (authors && authors.length > AT_ONCE) refuse('created_by', 'too_many', AT_ONCE)
 }
 
 /* A chat message is filtered by the contact and may name the deal or the buyer of the talk, the contact standing beside.
@@ -243,20 +263,23 @@ const sameValue = (told: string | number, asked: string | number): boolean =>
 /* Does one side of an event hold what the filter by it asks? What a change does not show passes. */
 function holds(changes: readonly EventChange[], filter: EventValue | undefined): boolean {
   if (!filter) return true
-  return changes.some((told) => {
-    const { lead_status: stage, custom_field_value: field } = told
+  return changes.some((one) => {
+    const { lead_status: stage, custom_field_value: field } = one
     if (filter.leads_statuses)
-      return filter.leads_statuses.some((one) => one.status_id === stage?.id && one.pipeline_id === stage?.pipeline_id)
+      return filter.leads_statuses.some(
+        (wanted) => wanted.status_id === stage?.id && wanted.pipeline_id === stage?.pipeline_id,
+      )
     if (filter.customers_statuses)
-      return filter.customers_statuses.some((one) => one.status_id === told.customer_status?.id)
-    if (filter.responsible_user_id) return filter.responsible_user_id.includes(told.responsible_user?.id ?? -1)
+      return filter.customers_statuses.some((wanted) => wanted.status_id === one.customer_status?.id)
+    if (filter.responsible_user_id !== undefined)
+      return [filter.responsible_user_id].flat().includes(one.responsible_user?.id ?? -1)
     if (filter.custom_field_values) return filter.custom_field_values.includes(field?.enum_id ?? -1)
     /* Of the fields only a text (1) and a number (2) come back as they are asked. */
-    const plain =
-      told.sale_field_value?.sale ??
-      told.name_field_value?.name ??
+    const told =
+      one.sale_field_value?.sale ??
+      one.name_field_value?.name ??
       (field && (field.field_type === 1 || field.field_type === 2) ? field.text : undefined)
-    return plain === undefined || sameValue(plain, filter.value)
+    return told === undefined || sameValue(told, filter.value)
   })
 }
 
@@ -269,7 +292,8 @@ export function createEvents(transport: Transport): Events {
   return {
     pages(options = {}) {
       const { id: ids, created, created_by, entity, entity_id, type, value_before, value_after, with: withs } = options
-      check(options)
+      const authors = created_by === undefined ? undefined : [created_by].flat()
+      check(options, authors)
       return pagesOf(transport, {
         operation: LIST,
         key: 'events',
@@ -281,7 +305,7 @@ export function createEvents(transport: Transport): Events {
             'filter[entity][]': entity,
             'filter[entity_id][]': entity_id,
             'filter[type]': type && joined(type),
-            'filter[created_by][]': created_by,
+            'filter[created_by][]': authors,
             /* A `to` without a `from` amo refuses. */
             ...rangeQuery(LIST, 'created_at', bounded(created)),
             ...valueQuery('value_before', value_before),
@@ -293,7 +317,7 @@ export function createEvents(transport: Transport): Events {
         fits: (event, slack) =>
           (ids?.includes(event.id) ?? true) &&
           inRange(event.created_at, created, slack) &&
-          (created_by?.includes(event.created_by) ?? true) &&
+          (authors?.includes(event.created_by) ?? true) &&
           (entity === undefined || sameEntity(event, entity)) &&
           (entity_id === undefined || sameCard(event, entity_id, entity)) &&
           (type === undefined || sameType(event.type, type)) &&

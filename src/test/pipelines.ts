@@ -366,10 +366,11 @@ export function removeStatus(ctx: Ctx): Reply {
   const found = writable(ctx)
   if (found.refusal) return found.refusal
   const { pipeline, status } = found
-  const open = pipeline._embedded.statuses.filter(
-    (one) => one.type !== 1 && !CLOSED_STATUSES.includes(one.id) && one.id !== status.id,
-  )
-  const next = open.find((one) => one.sort > status.sort) ?? open.at(-1) ?? pipeline._embedded.statuses[0]!
+  /* To the first ordinary stage, wherever the removed one stood. */
+  const next =
+    pipeline._embedded.statuses.find(
+      (one) => one.type !== 1 && !CLOSED_STATUSES.includes(one.id) && one.id !== status.id,
+    ) ?? pipeline._embedded.statuses[0]!
   for (const lead of alive(ctx.world, pipeline, status.id)) lead.status_id = next.id
   pipeline._embedded.statuses = pipeline._embedded.statuses.filter((one) => one !== status)
   return NO_CONTENT

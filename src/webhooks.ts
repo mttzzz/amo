@@ -1,8 +1,9 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readAll, readList } from './answers.ts'
 import { AmoError } from './errors.ts'
 import { afterWrite, checked, removeOne, writeOne } from './requests.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* WEBHOOKS. One per address, told apart without regard to the case of letters; a slash at the end makes another. amo switches
@@ -58,15 +59,16 @@ const event = z.union([
 /* The answer to a subscription tells the events as keys (`{ "add_lead": 1 }`), the list as a list. */
 const told = z.union([z.array(z.string()), z.record(z.string(), z.unknown()).transform((keys) => Object.keys(keys))])
 
-export const webhookShape = z.looseObject({
+export const webhookShape = softObject({
   id: z.int().positive(),
   destination: z.string(),
   settings: told,
   disabled: z.boolean(),
   sort: z.int().optional(),
-  created_by: z.int().optional(),
-  created_at: z.int().optional(),
-  updated_at: z.int().optional(),
+  created_by: extra(z.int()),
+  created_at: extra(z.int()),
+  updated_at: extra(z.int()),
+  account_id: extra(z.int()),
 })
 export type Webhook = z.infer<typeof webhookShape>
 

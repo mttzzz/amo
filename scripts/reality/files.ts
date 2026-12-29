@@ -49,6 +49,24 @@ async function bare(method: string, url: string, body?: Uint8Array<ArrayBuffer> 
   return { status: response.status, type: response.headers.get('content-type')?.split(';')[0], body: parsed }
 }
 
+/* amo does some of what it has answered a moment later: a tie and an untie (202), what a deletion takes off the links, the
+   index of the search. A question that depends on such a write is asked again until it shows what the write makes, for so
+   long at most: what differs then is a difference. */
+const SETTLES_MS = 20_000
+
+async function until<T>(what: string, read: () => Promise<T>, isThere: (value: T) => boolean): Promise<T> {
+  const end = Date.now() + SETTLES_MS
+  for (;;) {
+    const value = await read()
+    if (isThere(value)) return value
+    if (Date.now() >= end) {
+      console.error(`files: ${what}: waited ${SETTLES_MS / 1000} s in vain`)
+      return value
+    }
+    await Bun.sleep(500)
+  }
+}
+
 const driveOf = async (side: Side): Promise<string> =>
   (await side.ask('GET', '/api/v4/account?with=drive_url')).body.drive_url
 
@@ -71,6 +89,20 @@ async function talk(side: Side, tell: Tell): Promise<void> {
     keep?: (body: Reply['body']) => unknown,
   ) => {
     const reply = await ask(method, path, body)
+    told(what, reply, keep)
+    return reply
+  }
+  const awaited = async (
+    what: string,
+    path: string,
+    isThere: (body: Reply['body']) => boolean,
+    keep?: (body: Reply['body']) => unknown,
+  ) => {
+    const reply = await until(
+      what,
+      () => ask('GET', path),
+      ({ body }) => isThere(body),
+    )
     told(what, reply, keep)
     return reply
   }
@@ -155,8 +187,10 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   told('a link of no file', await bare('GET', a._links.download.href.replace(a.uuid, NOBODY)))
 
   /* Lists. */
-  const list = async (what: string, query: string, path = files) =>
-    say(what, 'GET', `${path}?${query}`, undefined, names)
+  const list = async (what: string, query: string, holds?: number) =>
+    holds === undefined
+      ? say(what, 'GET', `${files}?${query}`, undefined, names)
+      : awaited(what, `${files}?${query}`, (body) => names(body).length === holds, names)
   /* Drive takes capitals, and `date` takes both of its ends. */
   const upper = a.uuid.toUpperCase()
   await say('a file in capitals', 'GET', `${files}/${upper}`, undefined, (body) => body.uuid === a.uuid)
@@ -168,7 +202,7 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   await list('from a second later', `${dated}[from]=${stored + 1}`)
   await list('up to a second earlier', `${dated}[to]=${stored - 1}`)
   const marked = `filter[term]=${encodeURIComponent(MARK)}`
-  await list('by the mark', marked)
+  await list('by the mark', marked, 3)
   await list('by two uuids', `filter[uuid]=${a.uuid},${b.uuid}`)
   await list('by no uuid of a file', `filter[uuid]=${NOBODY}`)
   await say('by nonsense for a uuid', 'GET', `${files}?filter[uuid]=nonsense`)
@@ -233,25 +267,29 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   const contact = name('<contact>', first(await ask('POST', '/api/v4/contacts', [{ name: MARK }]), 'contacts')?.id)
   const tied = `/api/v4/leads/${lead}/files`
   let lowest = 0
-  const card = async (what: string, path = tied) => {
-    const reply = await say(what, 'GET', path, undefined, (body) =>
-      body === ''
-        ? body
-        : {
-            next: body._links.next !== undefined,
-            files: body._embedded.files.map(({ file_uuid }: Json) => file_uuid),
-          },
+  const card = async (what: string, holds: number, path = tied) => {
+    const reply = await awaited(
+      what,
+      path,
+      (body) => (body?._embedded?.files.length ?? 0) === holds,
+      (body) =>
+        body === ''
+          ? body
+          : {
+              next: body._links.next !== undefined,
+              files: body._embedded.files.map(({ file_uuid }: Json) => file_uuid),
+            },
     )
     lowest = reply.body?._embedded?.files.at(-1)?.id ?? lowest
   }
-  await card('a card without files')
+  await card('a card without files', 0)
   await say('tied', 'PUT', tied, [{ file_uuid: a.uuid }, { file_uuid: b.uuid }])
-  await card('then')
-  await card('a page of ties', `${tied}?limit=1`)
-  await card('the ties before the last', `${tied}?before_id=${lowest + 1}`)
+  await card('then', 2)
+  await card('a page of ties', 1, `${tied}?limit=1`)
+  await card('the ties before the last', 2, `${tied}?before_id=${lowest + 1}`)
   await say('tied again', 'PUT', tied, [{ file_uuid: a.uuid }])
   await say('no file tied', 'PUT', tied, [{ file_uuid: NOBODY }])
-  await card('after those')
+  await card('after those', 2)
   await say('one uuid twice', 'PUT', tied, [{ file_uuid: b.uuid }, { file_uuid: b.uuid }])
   await say('not a uuid tied', 'PUT', tied, [{ file_uuid: 'nonsense' }])
   await say('nothing tied', 'PUT', tied, [])
@@ -270,13 +308,13 @@ async function talk(side: Side, tell: Tell): Promise<void> {
         keys: Object.keys(rest).toSorted(),
       }))
       .toSorted((one: Json, other: Json) => one.entity_type.localeCompare(other.entity_type))
-  await say('where a file hangs', 'GET', `/api/v4/files/${a.uuid}/links`, undefined, cardsOf)
+  const hangs = (on: number) => (body: Reply['body']) => body?.entities?.length === on
+  await awaited('where a file hangs', `/api/v4/files/${a.uuid}/links`, hangs(2), cardsOf)
   await say('where no file hangs', 'GET', `/api/v4/files/${NOBODY}/links`)
-  await say(
+  await awaited(
     'where many hang',
-    'GET',
     `/api/v4/files/links?uuid[]=${a.uuid}&uuid[]=${b.uuid}&uuid[]=${NOBODY}`,
-    undefined,
+    (body) => body?._total_items === 2,
     (body) => [body._total_items, body._embedded.files.map(({ file_uuid }: Json) => uuids.get(file_uuid)).toSorted()],
   )
   await say('where many hang, in commas', 'GET', `/api/v4/files/links?uuid=${a.uuid},${b.uuid}`)
@@ -287,30 +325,39 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   await say('untied again', 'DELETE', tied, [{ file_uuid: b.uuid }])
   await say('not a uuid untied', 'DELETE', tied, [{ file_uuid: 'nonsense' }])
   await say('nothing untied', 'DELETE', tied, [])
-  await card('after the untying')
+  await card('after the untying', 1)
   await say('untied in capitals', 'DELETE', tied, [{ file_uuid: upper }])
-  await card('after the untying in capitals')
-  await say('tied in capitals', 'PUT', tied, [{ file_uuid: upper }])
-  await card('after the tying in capitals')
+  await card('after the untying in capitals', 0)
+  /* What a PUT in capitals does is not asked: it mostly ties nothing and now and then ties (docs/facts.md). */
   await say('tied back', 'PUT', tied, [{ file_uuid: a.uuid }])
-  await say('where a file hangs, named in capitals', 'GET', `/api/v4/files/${upper}/links`, undefined, cardsOf)
-  await say('where many hang, named in capitals', 'GET', `/api/v4/files/links?uuid[]=${upper}`, undefined, (body) => [
-    body._total_items,
-    body._embedded.files.map(({ file_uuid }: Json) => uuids.get(file_uuid)),
-  ])
+  await awaited('where a file hangs, named in capitals', `/api/v4/files/${upper}/links`, hangs(2), cardsOf)
+  await awaited(
+    'where many hang, named in capitals',
+    `/api/v4/files/links?uuid[]=${upper}`,
+    (body) => body?._total_items === 1,
+    (body) => [body._total_items, body._embedded.files.map(({ file_uuid }: Json) => uuids.get(file_uuid))],
+  )
 
   /* A field of the type file. */
   const fields = (await ask('GET', '/api/v4/leads/custom_fields?limit=250')).body._embedded.custom_fields
   const field = name('<field>', fields.find((one: Json) => one.name === FIELD)?.id)
   const value = { file_uuid: a.uuid, version_uuid: a.version_uuid, file_name: `${MARK} a.txt`, file_size: 8 }
-  const write = async (what: string, values: unknown) => {
-    const reply = await ask('PATCH', `/api/v4/leads/${lead}`, {
-      custom_fields_values: [{ field_id: field, values }],
-    })
-    const kept = (await ask('GET', `/api/v4/leads/${lead}`)).body.custom_fields_values?.[0]?.values
+  /* The first value a file is written with may be kept without its name; written again it is whole. */
+  const write = async (what: string, values: unknown, isWhole: (kept: Json | undefined) => boolean = () => true) => {
+    const { reply, kept } = await until(
+      what,
+      async () => {
+        const answer = await ask('PATCH', `/api/v4/leads/${lead}`, {
+          custom_fields_values: [{ field_id: field, values }],
+        })
+        const card_ = await ask('GET', `/api/v4/leads/${lead}`)
+        return { reply: answer, kept: card_.body.custom_fields_values?.[0]?.values }
+      },
+      (now) => isWhole(now.kept),
+    )
     told(`a file field: ${what}`, reply, (body) => ({ answer: reply.status === 200 ? 'taken' : body, kept }))
   }
-  await write('the uuid alone', [{ value: { file_uuid: a.uuid } }])
+  await write('the uuid alone', [{ value: { file_uuid: a.uuid } }], (kept) => kept?.[0]?.value.file_name !== '')
   await write('cleared by null', null)
   await write('another name, size and version', [
     { value: { ...value, file_name: 'other.pdf', file_size: 1, version_uuid: newer.version_uuid } },
@@ -338,12 +385,15 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   await patch('a change of a deleted file', a.uuid, { name: `${MARK} x` })
   await session('a version of a deleted file', { file_name: `${MARK}.txt`, file_size: 1, file_uuid: a.uuid })
   told('a link of a deleted file', await bare('GET', a._links.download.href))
-  await list('the bin', `${marked}&filter[deleted]=1`)
+  await list('the bin', `${marked}&filter[deleted]=1`, 1)
   await list('the bin asked with nought', `${marked}&filter[deleted]=0`)
-  await list('what is kept', `filter[uuid]=${a.uuid}`)
-  await say('where a deleted file hangs', 'GET', `/api/v4/files/${a.uuid}/links`)
-  await card('the card of a deleted file')
-  await say('a deleted file tied', 'PUT', tied, [{ file_uuid: a.uuid }])
+  await list('what is kept', `filter[uuid]=${a.uuid}`, 0)
+  await awaited('where a deleted file hangs', `/api/v4/files/${a.uuid}/links`, hangs(0))
+  await card('the card of a deleted file', 0)
+  /* A living file goes in the same request: when the card shows it, amo has done the request, and only then is the
+     deleted one brought back. */
+  await say('a deleted file tied beside a living one', 'PUT', tied, [{ file_uuid: a.uuid }, { file_uuid: b.uuid }])
+  await card('the card after that', 1)
   const restore = async (what: string, body: unknown) =>
     say(what, 'POST', `${files}/restore`, body, (answer) =>
       answer?._count === undefined ? answer : [answer._count, names(answer)],
@@ -352,7 +402,7 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   await restore('no file restored', [{ uuid: NOBODY }])
   await restore('restored beside no file', [{ uuid: NOBODY }, { uuid: a.uuid }])
   await restore('restored again', [{ uuid: a.uuid }])
-  await card('the card after the restore')
+  await card('the card after the restore', 1)
   const crowd = (count: number) =>
     Array.from({ length: count }, (_, at) => ({ uuid: `${NOBODY.slice(0, -4)}${String(at).padStart(4, '0')}` }))
   await drop('as many deleted as go at once', crowd(500))
@@ -398,14 +448,41 @@ async function work(amo: Amo): Promise<Json> {
   const older = await files.update(whole.uuid, { version_uuid: whole.version_uuid })
   told.older = [older.size, older.version_uuid === whole.version_uuid]
   told.renamed = (await files.update(whole.uuid, { name: `${MARK} renamed` })).metadata?.extension
-  const listed: string[] = []
-  for await (const { items } of files.pages({ term: MARK, extensions: ['txt'], size: { from: 600_000 } })) {
-    listed.push(...items.map((file) => file.name.slice(MARK.length)))
-  }
-  told.listed = listed.toSorted()
-  told.found = (await files.byUuids([whole.uuid, streamed.uuid, NOBODY])).size
-  told.counted = await files.count({ uuid: [whole.uuid, streamed.uuid] })
-  told.quota = [(await files.quota()).limit, (await files.quota({ uuid: [whole.uuid] })).used]
+  const listed = await until(
+    'the library: listed',
+    async () => {
+      const found: string[] = []
+      for await (const { items } of files.pages({ term: MARK, extensions: ['txt'], size: { from: 600_000 } })) {
+        found.push(...items.map((file) => file.name.slice(MARK.length)))
+      }
+      return found.toSorted()
+    },
+    (found) => found.length === 2,
+  )
+  told.listed = listed
+  const both = [whole.uuid, streamed.uuid]
+  told.found = (
+    await until(
+      'the library: found',
+      () => files.byUuids([...both, NOBODY]),
+      (found) => found.size === 2,
+    )
+  ).size
+  told.counted = await until(
+    'the library: counted',
+    () => files.count({ uuid: both }),
+    (count) => count === 2,
+  )
+  told.quota = [
+    (await files.quota()).limit,
+    (
+      await until(
+        'the library: quota',
+        () => files.quota({ uuid: [whole.uuid] }),
+        ({ used }) => used === older.size,
+      )
+    ).used,
+  ]
   const picture = await files.upload(PNG, {
     file_name: `${MARK} library.png`,
     content_type: 'image/png',
@@ -420,8 +497,19 @@ async function work(amo: Amo): Promise<Json> {
   const card = files.of('leads', lead)
   await card.attach([whole.uuid, streamed.uuid])
   told.attached = (await card.all()).map(({ file_uuid }) => [whole.uuid, streamed.uuid].indexOf(file_uuid))
-  told.links = (await files.links(whole.uuid)).map(({ id, entity_type }) => [id === lead, entity_type])
-  told.many = (await files.linksOf([whole.uuid, streamed.uuid, NOBODY])).size
+  const links = await until(
+    'the library: links',
+    () => files.links(whole.uuid),
+    (cards) => cards.length === 1,
+  )
+  told.links = links.map(({ id, entity_type }) => [id === lead, entity_type])
+  told.many = (
+    await until(
+      'the library: many',
+      () => files.linksOf([...both, NOBODY]),
+      (found) => found.size === 2,
+    )
+  ).size
   await card.detach([streamed.uuid])
   told.detached = (await card.all()).length
   told.nobody = await refusal(

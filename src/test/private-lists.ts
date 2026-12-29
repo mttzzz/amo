@@ -160,7 +160,7 @@ function matches(world: World, row: Row, query: URLSearchParams): boolean {
   const only = numbers(query, 'id[]')
   const statuses = numbers(query, 'status[]')
   const elements = numbers(query, 'element_id[]')
-  const responsible = query.get('responsible_user_id')
+  const responsible = numbers(query, 'responsible_user_id[]')
   const completed = query.get('filter[status][]')
   const words = query.get('query')?.toLowerCase()
   const phones = () => (world.contacts.get(row.id)?.custom_fields_values ?? []).flatMap((field) => field.values)
@@ -168,7 +168,7 @@ function matches(world: World, row: Row, query: URLSearchParams): boolean {
     (only.length === 0 || only.includes(row.id)) &&
     (statuses.length === 0 || statuses.includes(Number(row.status_id))) &&
     (elements.length === 0 || elements.includes(Number(row.element_id))) &&
-    (responsible === null || row.responsible_user_id === Number(responsible)) &&
+    (responsible.length === 0 || responsible.includes(Number(row.responsible_user_id))) &&
     (completed === null || row.is_completed === (completed === '1')) &&
     (words === undefined ||
       String(row.name).toLowerCase().includes(words) ||

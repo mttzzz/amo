@@ -147,7 +147,17 @@ export const TRAPS = {
     met: 'The account holds more than its plan allows; it comes and leaves minutes after the limit is crossed.',
     answer: ({ method, ctx }) => {
       const [, , , entity] = ctx.path.split('/')
-      if (method === 'PATCH' && entity === 'leads') return problem(400, 'Not enough rights')
+      if (method === 'PATCH' && entity === 'leads') {
+        /* Of one deal it says the words alone; of several it names each refused one. */
+        if (ctx.path !== '/api/v4/leads' || !Array.isArray(ctx.body)) return problem(400, 'Not enough rights')
+        const errors = Object.fromEntries(
+          ctx.body.map((one) => [isObject(one) ? String(one.id) : '', 'Not enough rights']),
+        )
+        return {
+          status: 400,
+          json: { errors, title: 'Bad Request', status: 400, detail: 'Invalid request body' },
+        }
+      }
       if (method !== 'POST' || ctx.path.endsWith('/notes') || ctx.path.endsWith('/link')) return undefined
       if (entity === 'leads') return problem(400, 'Payment Required')
       return entity === 'contacts' || entity === 'companies' ? problem(400, numbered(205)) : undefined

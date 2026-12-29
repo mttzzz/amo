@@ -1,5 +1,5 @@
 import { dayOf, type EncodedField } from '../fields.ts'
-import type { Field } from '../shapes.ts'
+import type { Field } from '../shapes/setup.ts'
 
 /* VALUES OF FIELDS AS A JOB TAKES THEM. It is not the API: what it cannot read it passes over without a word, or clears
    the field, so only the kinds seen to work are sent, each in the one shape that works for it. */

@@ -126,6 +126,15 @@ function parseValue(
   const option = (matches: (option: Enum) => boolean) => options?.find(matches)
 
   switch (field.type) {
+    case 'chained_list': {
+      /* Bare, without `value`; an element that is not there amo takes all the same. */
+      for (const key of ['catalog_id', 'catalog_element_id']) if (item[key] === undefined) wrong('FieldMissing', key)
+      if (value !== undefined)
+        errors.push({ code: 'FieldNotExpected', path: `${at}.value`, detail: 'This field was not expected.' })
+      if (item.catalog_id === undefined || item.catalog_element_id === undefined || value !== undefined)
+        return undefined
+      return { value, catalog_id: Number(item.catalog_id), catalog_element_id: Number(item.catalog_element_id) }
+    }
     case 'text':
     case 'textarea':
     case 'url':

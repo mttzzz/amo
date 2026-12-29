@@ -1,8 +1,8 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import { AmoError } from '../errors.ts'
-import { checked } from '../requests.ts'
+import { afterWrite, checked } from '../requests.ts'
 import { keepable } from '../text.ts'
 import type { Scalar, Transport } from '../transport.ts'
 import { mapOf } from './shapes.ts'
@@ -65,8 +65,12 @@ export function createTabs(transport: Transport): Tabs {
     const id = checked(SET, idShape, tab)
     const type = CARD_TYPES[of]
     const answer = await transport.send(SET, { form: { [`request[linked_types][delete][${type}][]`]: id } })
+    const refused = readBody(unlinkedShape, SET, answer).response.linked_types.delete.errors[type]
+    if (!refused) return true
     /* 284, 287: it is not on the card. */
-    return readBody(unlinkedShape, SET, answer).response.linked_types.delete.errors[type] === undefined
+    if (refused.code === 400) return false
+    const faults = [{ path: 'id', code: `error_${refused.code}` }]
+    throw new AmoError('invalid', { operation: SET, status: answer.status, faults })
   }
 
   return {
@@ -78,7 +82,7 @@ export function createTabs(transport: Transport): Tabs {
       const type = CARD_TYPES[of]
       const known = (await list(of)).find((one) => one.id === id)
       /* A widget's tab takes a new name only when it is put on the card anew: so does amo's own page. */
-      await unlink(of, id)
+      const wasThere = await unlink(of, id)
       const prefix = `request[linked_types][update][${type}][0]`
       const form: Record<string, Scalar> = {
         [`${prefix}[id]`]: id,
@@ -86,14 +90,18 @@ export function createTabs(transport: Transport): Tabs {
         [`${prefix}[custom_name]`]: 'true',
         [`${prefix}[sort]`]: known?.sort ?? 1,
       }
-      const answer = await transport.send(SET, { form })
-      const { linked_types, errors } = readBody(updatedShape, SET, answer).response.linked_types.update
-      if (errors[type]) {
-        throw new AmoError('not_found', { operation: SET, faults: [{ path: 'id', code: 'not_found' }] })
+      const put = async (): Promise<void> => {
+        const answer = await transport.send(SET, { form })
+        const { linked_types, errors } = readBody(updatedShape, SET, answer).response.linked_types.update
+        if (errors[type]) {
+          throw new AmoError('not_found', { operation: SET, faults: [{ path: 'id', code: 'not_found' }] })
+        }
+        if (linked_types[type]?.find((one) => one.id === id)?.name !== wanted) {
+          throw new AmoError('unknown_outcome', { operation: SET, faults: [{ path: 'name', code: 'not_kept' }] })
+        }
       }
-      if (linked_types[type]?.find((one) => one.id === id)?.name !== wanted) {
-        throw new AmoError('unknown_outcome', { operation: SET, faults: [{ path: 'name', code: 'not_kept' }] })
-      }
+      /* Once the tab is off the card, a failure leaves it off. */
+      await (wasThere ? afterWrite(SET, put) : put())
     },
   }
 }

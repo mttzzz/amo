@@ -1,10 +1,10 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { faultsOf } from './answers.ts'
 import type { FieldEncoder } from './directory.ts'
 import { AmoError, type Fault } from './errors.ts'
 import type { FieldInputs, WriteOptions } from './fields.ts'
-import type { FieldsOf } from './shapes.ts'
+import type { FieldsOf } from './shapes/common.ts'
 import { keepable } from './text.ts'
 
 /* WHAT IS WRITTEN. amo swallows a key it does not know in silence, so the keys are ours to check. */
@@ -84,6 +84,12 @@ export const tagNames = (tags: readonly string[]): { name: string }[] =>
     .filter((name) => name.trim() !== '')
     .map((name) => ({ name }))
 
+/** A contact or a company that is there already. */
+export interface Existing {
+  id: number
+}
+const existing = z.strictObject({ id: z.int().positive() })
+
 /** One write being put together: every part adds its faults, then all of them are told at once. */
 export class Draft {
   readonly #operation: string
@@ -145,12 +151,31 @@ export class Draft {
     }
   }
 
+  /** The contact or company of a new deal: one that is there by its id, or a new one in amo's words. */
+  async tied(
+    directory: FieldEncoder,
+    entity: 'contacts' | 'companies',
+    input: object,
+    at: string,
+  ): Promise<Body | undefined> {
+    if ('id' in input) return { ...this.read(existing, input, at) }
+    const shape = entity === 'contacts' ? contactInput : companyInput
+    return this.entity(directory, entity, this.read(shape, input, at), at)
+  }
+
   /** Nothing is sent when anything is wrong. */
   finish(): void {
     if (this.#faults.length > 0) throw new AmoError('invalid', { operation: this.#operation, faults: this.#faults })
   }
 
   #add(at: string, faults: readonly Fault[]): void {
-    this.#faults.push(...faults.map(({ path, code, max }) => ({ path: at + path, code, ...(max && { max }) })))
+    this.#faults.push(
+      ...faults.map(({ path, code, max, name }) => ({
+        path: at + path,
+        code,
+        ...(max && { max }),
+        ...(name !== undefined && { name }),
+      })),
+    )
   }
 }

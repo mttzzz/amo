@@ -1,10 +1,12 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import type { Directory } from './directory.ts'
-import { AmoError } from './errors.ts'
+import { AmoError, type Fault } from './errors.ts'
 import { everyOf, type ListRequest, type Page, pagesOf } from './pages.ts'
-import { checked, checkId, getOne, removeOne, saysNothing, writeMany, writeOne } from './requests.ts'
-import { personShape } from './shapes.ts'
+import { afterWrite, checked, checkId, getNamed, removeOne, saysNothing, writeMany, writeOne } from './requests.ts'
+import { selfLinks } from './shapes/common.ts'
+import { personShape } from './shapes/setup.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import { keepable } from './text.ts'
 import type { Transport } from './transport.ts'
 
@@ -67,36 +69,59 @@ export type UserInput = z.input<typeof userInput>
 export type UserWith = 'role' | 'group' | 'uuid' | 'amojo_id' | 'user_rank' | 'phone_number'
 export type RoleWith = 'users'
 
-const rights = z.looseObject({
-  ...personShape.shape.rights.shape,
-  mail_access: z.boolean().nullish(),
-  catalog_access: z.boolean().nullish(),
-  files_access: z.boolean().nullish(),
-  status_rights: z.array(z.looseObject({ pipeline_id: z.int(), status_id: z.int() })).nullish(),
-})
-const userShape = z.looseObject({
+/* `A` all, `G` those of the department, `M` one's own, `D` none. */
+const level = z.string().optional()
+const cardAccess = softObject({ view: level, edit: level, add: level, delete: level, export: level })
+/** What a person, or a role, may do. */
+const access = {
+  leads: extra(cardAccess),
+  contacts: extra(cardAccess),
+  companies: extra(cardAccess),
+  tasks: extra(softObject({ edit: level, delete: level })),
+  mail_access: extra(z.boolean().nullable()),
+  catalog_access: extra(z.boolean().nullable()),
+  files_access: extra(z.boolean().nullable()),
+  status_rights: extra(
+    z
+      .array(
+        softObject({
+          entity_type: z.string().optional(),
+          pipeline_id: z.int(),
+          status_id: z.int(),
+          rights: softObject({ view: level, edit: level, delete: level }).optional(),
+        }),
+      )
+      .nullable(),
+  ),
+  catalog_rights: extra(z.array(softObject({ catalog_id: z.int(), rights: cardAccess })).nullable()),
+  custom_fields_rights: extra(z.unknown()),
+  oper_day_reports_view_access: extra(z.boolean().nullable()),
+  oper_day_user_tracking: extra(z.boolean().nullable()),
+}
+const rights = softObject({ ...personShape.shape.rights.shape, ...access })
+const userShape = softObject({
   ...personShape.shape,
+  _links: selfLinks,
   rights,
-  uuid: z.string().nullish(),
-  amojo_id: z.string().nullish(),
+  uuid: extra(z.string().nullable()),
+  amojo_id: extra(z.string().nullable()),
   /** `newbie`, `candidate`, `master`: whom a description of a stage is shown to. */
-  user_rank: z.string().nullish(),
-  phone_number: z.string().nullish(),
-  _embedded: z
-    .looseObject({
-      roles: z.array(z.looseObject({ id, name: z.string() })).optional(),
-      groups: z.array(z.looseObject({ id: z.int(), name: z.string() })).optional(),
-    })
-    .optional(),
+  user_rank: extra(z.string().nullable()),
+  phone_number: extra(z.string().nullable()),
+  _embedded: softObject({
+    roles: z.array(softObject({ id, name: z.string() })).optional(),
+    groups: z.array(softObject({ id: z.int(), name: z.string() })).optional(),
+  }).optional(),
 })
 export type User = z.infer<typeof userShape>
 
-const roleShape = z.looseObject({
+const roleShape = softObject({
   id,
   name: z.string(),
-  rights: z.looseObject({}),
+  rights: softObject(access),
+  _links: selfLinks,
   /* Ids of those who have the role. */
-  _embedded: z.looseObject({ users: z.array(z.int()).optional() }).optional(),
+  _embedded: softObject({ users: z.array(z.int()).optional() }).optional(),
 })
 export type Role = z.infer<typeof roleShape>
 
@@ -139,6 +164,11 @@ function atOnce(operation: string, list: readonly unknown[]): void {
   throw new AmoError('invalid', { operation, faults: [{ path: '', code: 'too_many', max: AT_ONCE }] })
 }
 
+/* With roles or groups a page is megabytes and takes up to half a minute: the short first tries would never let it
+   through. */
+const isHeavy = (keys: readonly UserWith[] | undefined): boolean =>
+  keys?.some((key) => key === 'role' || key === 'group') ?? false
+
 export function createUsers(transport: Transport, directory: Directory): Users {
   const LIST = 'GET /api/v4/users'
   const GET = 'GET /api/v4/users/{id}'
@@ -148,27 +178,41 @@ export function createUsers(transport: Transport, directory: Directory): Users {
     operation: LIST,
     key: 'users',
     shape: userShape,
-    limit: limit ?? (keys?.some((key) => key === 'role' || key === 'group') ? 50 : undefined),
+    limit: limit ?? (isHeavy(keys) ? 50 : undefined),
     parts: { query: withQuery(keys) },
   })
+  const patient = (options: UserListOptions | undefined): Transport =>
+    isHeavy(options?.with) ? transport.with({ timeoutsMs: [30_000] }) : transport
 
-  async function switchTo(operation: string, ids: readonly number[]): Promise<void> {
+  /* A 202 is «taken in»: whether it is done, the people say. */
+  async function readBack(operation: string, ids: readonly number[], isActive: boolean): Promise<void> {
+    const faults: Fault[] = []
+    for (const personId of ids) {
+      // oxlint-disable-next-line no-await-in-loop -- ten at most, one after another as the budget would have them
+      const person = await getNamed(transport, GET, userShape, { path: { id: personId } })
+      if (person?.rights.is_active !== isActive) faults.push({ path: String(personId), code: 'not_switched' })
+    }
+    if (faults.length > 0) throw new AmoError('unknown_outcome', { operation, status: 202, faults })
+  }
+
+  async function switchTo(operation: string, ids: readonly number[], isActive: boolean): Promise<void> {
     for (const personId of ids) checkId(operation, personId)
     atOnce(operation, ids)
     if (ids.length === 0) return
     try {
-      await transport.send(operation, { body: ids.map((personId) => ({ id: personId })) })
+      const { status } = await transport.send(operation, { body: ids.map((personId) => ({ id: personId })) })
+      if (status === 202) await afterWrite(operation, () => readBack(operation, ids, isActive))
     } finally {
       await directory.forget('people')
     }
   }
 
   return {
-    pages: (options) => pagesOf(transport, listRequest(options)),
-    all: (options) => everyOf(transport, listRequest(options)),
+    pages: (options) => pagesOf(patient(options), listRequest(options)),
+    all: (options) => everyOf(patient(options), listRequest(options)),
     async get(personId, options) {
       checkId(GET, personId)
-      return getOne(transport, GET, userShape, { path: { id: personId }, query: withQuery(options?.with) })
+      return getNamed(transport, GET, userShape, { path: { id: personId }, query: withQuery(options?.with) })
     },
     async create(inputs) {
       const body = checked(ADD, z.array(userInput), inputs)
@@ -179,8 +223,8 @@ export function createUsers(transport: Transport, directory: Directory): Users {
         await directory.forget('people')
       }
     },
-    activate: (ids) => switchTo('POST /api/v4/users/activate', ids),
-    deactivate: (ids) => switchTo('POST /api/v4/users/deactivate', ids),
+    activate: (ids) => switchTo('POST /api/v4/users/activate', ids, true),
+    deactivate: (ids) => switchTo('POST /api/v4/users/deactivate', ids, false),
   }
 }
 
@@ -219,7 +263,7 @@ export function createRoles(transport: Transport, directory: Directory): Roles {
     all: (options) => everyOf(transport, listRequest(options)),
     async get(roleId, options) {
       checkId(GET, roleId)
-      return getOne(transport, GET, roleShape, { path: { id: roleId }, query: withQuery(options?.with) })
+      return getNamed(transport, GET, roleShape, { path: { id: roleId }, query: withQuery(options?.with) })
     },
     async create(input) {
       const [made] = await createMany([input])

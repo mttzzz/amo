@@ -424,7 +424,8 @@ function addNote(world: World, now: number, told: NewNote): Note {
   if (note.note_type === 'attachment')
     tieFile(world.drive, note.entity_type, note.entity_id, String(note.params.file_uuid))
   const event = NOTE_EVENTS[note.note_type] ?? `${note.note_type}_note_added`
-  emit(world, event, { type: note.entity_type, id: note.entity_id }, now, {
+  /* The event of a note written with an old time of its own carries that time. */
+  emit(world, event, { type: note.entity_type, id: note.entity_id }, note.created_at, {
     after: [{ note: { id: note.id } }],
     by: note.created_by,
   })
@@ -517,7 +518,17 @@ const TASK_ENTITIES = new Set(['leads', 'contacts', 'companies', 'customers'])
 
 const taskView = (ctx: Ctx, task: Task) => ({ ...task, _links: link(ctx, `tasks/${task.id}`) })
 
-export function listTasks(ctx: Ctx): Reply {
+/* amo takes the first order it is told and no other. */
+function firstOrder(ctx: Ctx): Ctx {
+  const later = [...ctx.query.keys()].filter((key) => key.startsWith('order[')).slice(1)
+  if (later.length === 0) return ctx
+  const query = new URLSearchParams(ctx.query)
+  for (const key of later) query.delete(key)
+  return { ...ctx, query }
+}
+
+export function listTasks(asked: Ctx): Reply {
+  const ctx = firstOrder(asked)
   const { world } = ctx
   const types = [...ctx.query.entries()].filter(([key]) => key.startsWith('filter[task_type]'))
   /* One type amo does not know refuses the whole list. */
@@ -639,8 +650,9 @@ function tellTask(world: World, now: number, task: Task, before: Task | undefine
     if (before[key] !== task[key])
       emit(world, type, ref, now, { before: [wrap(before[key])], after: [wrap(task[key])] })
   }
-  // Every result written is told, of a task completed before too.
-  if (!Array.isArray(task.result) && task.result !== before.result) {
+  // Every result written anew is told, of a task completed before too; the same words again are not.
+  const had = Array.isArray(before.result) ? undefined : before.result.text
+  if (!Array.isArray(task.result) && task.result.text !== had) {
     const note = { id: nextId(world, world.notes), text: task.result.text }
     emit(world, 'task_result_added', ref, now, { after: [{ note }] })
   }
@@ -1076,7 +1088,8 @@ function holds(items: unknown[], parts: FilterPart[]): boolean {
     return items.some((item) =>
       EXACT.some(([key, name]) => {
         const own = inner(item, key, name)
-        return (typeof own === 'string' || typeof own === 'number') && `${own}` === wanted
+        // Whatever the case of letters.
+        return (typeof own === 'string' || typeof own === 'number') && `${own}`.toLowerCase() === wanted.toLowerCase()
       }),
     )
   }
@@ -1141,8 +1154,10 @@ const eventFilters = (ctx: Ctx): Record<string, Filter<AmoEvent>> => {
         else from = first!
         if (second !== undefined) to = second
       }
-      // amo keeps fractions of a second and compares them.
-      return (event) => moment(event.created_at, event.id) >= from && moment(event.created_at, event.id) <= to
+      // amo keeps fractions of a second and compares them; some events sit on the second itself, the others after it.
+      const at = ({ created_at, id }: AmoEvent) =>
+        Math.round(moment(0, id) * 1000) % 6 === 0 ? created_at : moment(created_at, id)
+      return (event) => at(event) >= from && at(event) <= to
     },
     value_before: (parts) => (ctx.noFilters ? undefined : (event) => holds(event.value_before, parts)),
     value_after: (parts) => (ctx.noFilters ? undefined : (event) => holds(event.value_after, parts)),
@@ -1161,8 +1176,11 @@ const WITHS = new Set([
 
 function eventView(ctx: Ctx, event: AmoEvent, asked: Set<string>) {
   const { world } = ctx
-  const type = `${event.entity_type}s`.replace('companys', 'companies')
-  const collection = type === 'tasks' ? undefined : world[type as EntityType]
+  const element = event.entity_type === 'catalog_element' ? world.catalogElements.get(event.entity_id) : undefined
+  const type = element
+    ? `catalogs/${element.catalog_id}/elements`
+    : `${event.entity_type}s`.replace('companys', 'companies')
+  const collection = element || type === 'tasks' ? undefined : world[type as EntityType]
   const card = collection?.get(event.entity_id)
   const named = asked.has(`${event.entity_type}_name`) ? { name: card?.name ?? '' } : {}
   const flags =

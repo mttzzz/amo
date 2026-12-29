@@ -7,11 +7,12 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - **Nothing found is 204 without a body**: an empty list, a page past the end, a deal, contact, company, task, note or incoming request that does not exist or is deleted. A person, a field, a pipeline, a stage that does not exist is 404 with a text («User not found», «Custom field not found», …).
 - **`GET /leads/0` answers with the list of all deals**: an id of nought falls out of the path. A nought in `filter[id][]` finds nothing and spoils nothing. An id that is no number is 404 «Cannot GET …».
 - Unknown filters, orders and values of `with` are ignored in silence, the answer is 200. So is the header `If-Modified-Since`. Tasks do filter by `filter[complete_till][from|to]`, which the reference does not tell.
+- The old `/api/v2` lists take `responsible_user_id[]` more than once and give the rows of any of them (seen with deals).
 - `filter[id]=1`, `filter[id][]=1` and `filter[id][0]=1` mean the same for deals; so do `filter[uid]` and `filter[uid][]` for incoming requests.
 - `limit` above 250 and `limit=0` are no error.
 - **Borders of a time filter differ.** Deals keep fractions of a second: a deal changed in second T is found by `[T, T+1]` and not by `[T, T]` or `[T-1, T]`. Notes and tasks compare strictly: only `[T-1, T+1]` finds it. Events are as deals, but not steadily (see Events).
 - **`order[id]` is obeyed** by the lists of deals, contacts, companies, tasks and notes, beside a filter by time and with `filter[statuses]` too. A page of notes ordered by `updated_at` takes four times as long as by `id` (0.8 s against 0.2 s).
-- **A deleted deal takes its tasks and notes with it**: they leave the lists, 204 by their ids too, each told by `task_deleted` or `common_note_deleted`. A restore brings them back with no event of their own, only `lead_restored`: open tasks and notes as changed at that moment, **a completed task with its old `updated_at`**.
+- **A deleted deal, contact or company takes its tasks and notes with it**: they leave the lists, 204 by their ids too. Each task is told by `task_deleted`; of the notes **only the common ones** are told (`common_note_deleted`, the note in `value_after`), not a call's or a service message's. A restore brings them back with no event of their own, only `{type}_restored`: the card, its open tasks and its notes as changed at that moment, **a completed task with its old `updated_at`**.
 - `query` finds a phone by its digits in any spelling and by its end (`290000001`), but not with another prefix (`80290000001` does not find `+375290000001`); seven digits find one kept with an extension, two numbers in one value, or eight digits alone. One or two characters find nothing, letters and digits alike, three do.
 - **A list of deals leaves out those among the incoming requests**, also with `query`, `filter[pipeline_id]` and `filter[responsible_user_id][]=0`. They come only when asked for by `filter[id]` or by `filter[statuses]` with the incoming stage. Contacts and companies of incoming requests are in their lists, and `with=leads` of a contact names the incoming deal.
 - A deal in the incoming stage has `responsible_user_id: 0`, `group_id: -1`; its contact has `is_unsorted: true`.
@@ -21,6 +22,8 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - `with=only_deleted` gives the bin; its deals have `null` for name, price, stage and times except `updated_at`.
 - What a key has written stands under `created_by: 0`, like the work of a robot.
 - Values of number fields come back as strings (`"12.5"`), dates as seconds, a switched-off checkbox as no field at all.
+- **amo compresses only for who asks**: the custom fields of deals are 9 KB, 816 bytes with `Accept-Encoding: gzip`.
+- `GET /api/v2/account` still answers, with `language` as `GET /account` of API v4.
 
 ## Lists of deals, contacts and companies
 
@@ -63,6 +66,7 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 ## Links
 
 - **Linking several writes what it can and then says 400 «Invalid request»** (a card or element that is not there, a list the element is not of, no `catalog_id`); a wrong shape (`validation-errors`: quantity not above 0, unknown key of `metadata`, `price_id`) writes nothing. Unlinking answers 204 to what is not tied or not there, to a card that is not there too.
+- **That refusal names nothing**, neither which tie nor why: the same words for one tie with a card that is missing or deleted, for a missing card of the link itself (also in a link of many cards, whose other ties are written), and for several. A missing company leaves the deal's former one. Elements of a list that is not there: `GET` 400 «Error 288.».
 - **Unlinking an element without its `catalog_id` answers 204 and unties nothing.**
 - Linking an element again replaces its quantity. A fraction is kept, the answer to the link cuts it off.
 - `GET /{kind}/{id}/links` of a card that is not there is an empty list; it has no pages. `filter[to_entity_type]` counts only with `filter[to_entity_id]`, an element is then found only with `filter[to_catalog_id]` too.
@@ -83,6 +87,7 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
   - a form: the names of deal, contact and company, the sum, `created_at` (now, when it is absent), `form_id`, `form_page`. Not the phone, the fields, the tags, `source_uid`, `ip`, `form_name`. **So two visitors without names on one form within one second are one to amo, and the second is refused.**
   - a call: `phone`, `from`, `called_at`, `service_code`. Not `uniq`, not `created_at`.
   - Accepted, declined, or its deal changed: the same is taken again, under the same `uid`.
+- **A contact or a company that is there goes in by its `id`** (`_embedded.contacts: [{ id }]`, of a form and of a call): the deal is tied to it, it stays as it is (a name beside the id is not looked at), and a decline does not touch it. One that is not there: 400 «Can not found linked entities by id», nothing is made. Two contacts: 400 `TooMany`. The answer to the creation names the contact and leaves the company out, tied though it is.
 - Accepted or declined, a request is gone: `GET` 204, a second `accept` 404 «Unsorted not found». A declined one leaves a deal in the bin.
 - `accept` and `decline` take no body at all, too.
 - `form_id`, `source_name` and `source_uid` hold 255 characters, longer is refused; `form_name`, `form_page` and `referer` took 300. `ip` has to be an address.
@@ -94,11 +99,13 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - `x-context-user-id` with an administrator's key: what is asked is asked with that person's rights, and a new card gets them for its responsible person; its author stays `created_by: 0`. 0, nothing or no number are ignored; an id amo does not know is 401.
 
 - **A refused key says nothing of the account.** amo answers 401 to one method while others take the same key, 401 to every request from an address the administrator does not let in, 403 to everything for a while after too many requests. The library asks `GET /account` before it draws a conclusion.
+- `GET /ajax/v2/integrations/{uuid}/disposable_token` is for a browser alone: a key is refused (400 «Only web client allowed.»), an integration that is not installed too («Integration not installed in account.»). What a browser is answered, `{ token }`, is not seen by ourselves.
+- amo's page addresses (`/ajax/…`, `/private/…`) refuse with a page of HTML: 403 without `X-Requested-With`, 401 (a sign-in page of 100 KB) to a bad key; their 404 and 500 are pages too.
 
 ## The exchange of keys
 
 - A refusal is told apart by `hint` only, the code and the title are the same for different causes. Of a refresh key: «Token has been revoked» (the integration is switched off, or has a new secret), «Invalid exchange access token» (the key after this one has been exchanged), «Cannot decrypt the refresh token» (no key at all). Of a code: «Authorization code has been revoked» (used, or a newer one was given out). Of ourselves: «Check the `client_id` parameter», «Check the `client_secret` parameter», «Redirect URI is not associated with client».
-- **A spent refresh key works again**: amo gives one more pair for it, twelve minutes later too, until the refresh key of the next pair has been exchanged. Both pairs live, and either continues.
+- **A spent refresh key works again for about half an hour**: amo gives one more pair for it (seen after 29 minutes), until the refresh key of the next pair has been exchanged. Both pairs live, and either continues. After 44 minutes and after two hours: 401 «Token has been expired», the next pair lives on.
 - The former access key dies with the exchange, at once. A long-lived key lives beside it; a new secret or switching the integration off kills it.
 - `DELETE /api/v4/widgets/{code}` switches the widget off and leaves the keys alive; the button «Отключить» of the page kills them.
 - A refresh does not look at the secret, nor asks for `redirect_uri`; a wrong `redirect_uri` is 401 without a hint. A request amo has refused does not use up a code.
@@ -113,14 +120,15 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - A session needs neither a name nor a size; an empty file is then refused at its part (409 «no data provided»). Parts go to `…/upload/<token>` (not `/v1.0/sessions/upload/…` of the reference) without a key: 202 `{ next_url, session_id }`, the last 200 with the file and its `session_id`, which no later answer has.
 - **A part sent twice is appended again**: the file fills up and is finished with doubled bytes, 200. Any part after the last is 409 «file size is greater than declared in start», a part above `max_part_size` 409, a token nobody has given 500. **So the last part alone may go again**: when it had arrived it is refused with that 409 and nothing is appended, also for a new version.
 - `created_at` and `updated_at` of the answer to an upload are often a second behind those the file is kept with (6 of 12).
-- Drive takes uuids in capitals, as do `…/links` of the API and a `DELETE` of card files; a `PUT` in capitals is accepted and ties nothing, a field of the type `file` keeps such a uuid as one it does not know.
+- Drive takes uuids in capitals, as do `…/links` of the API and a `DELETE` of card files; a field of the type `file` keeps such a uuid as one it does not know. A `PUT` of card files in capitals is accepted and nearly always ties nothing; seen once, it tied the file with the uuid in capitals, a second tie beside the lower one, which the card and `files/links` then showed as written. So send lower case, and read it so.
 - A name is divided at its last dot; `name` holds no extension. An upload keeps emoji and 300 characters, a PATCH takes 256. A PATCH of the name with the extension doubles it.
 - A new version (`file_uuid` of a session) gives the file its name and extension. `PATCH { version_uuid }`: an unknown one is 404, one of another file 500, together with `name` 400; `{}` and an unknown key are 400.
 - **Filters of the list:** only `filter[uuid]=a,b` (with brackets it is ignored: every file comes); `name` is the whole name with the extension, case and all; `term` a part of the name; `extensions[]` in any case of letters, without brackets ignored; `size` with both ends, `to=0` ignored; `date` without a type goes by `created_at`, an unknown type is 400, an unknown `date_preset` ignored, both ends of `date` are included; `deleted` with any value, 0 too, gives the bin. Unknown filters are ignored. Latest first, no order. Without `limit` 50, above 250 too.
 - `DELETE /v1.0/files` of a file that is not there or is deleted already: 204 without a word. An empty list is 400, and so are 501 files at once (500 are taken; one named 501 times is one). Restoring answers 200 with those that were in the bin, with the same limit.
 - A download link gives the bytes for a minute after the upload, then 301 to a storage (`Cache-Control: no-store`) whose address lives 48 hours. A deleted or unknown file: 404. Every link, a preview's too, answers with `content-disposition: attachment`.
 - The quota does not stop the key of an integration; a person's token gets 402 «Upload limit exceeded». `files/stats` takes the filters of the list, `used` counts of each file its main version only.
-- **Files of cards:** `PUT` and `DELETE` answer 202 and are done at once. A uuid of no file is accepted and tied to nothing; a file that is not yet tied, named twice in one `PUT`, is 500 and nothing is tied. A file in the bin is hidden from its cards and comes back with its ties on restore, **but a `PUT` of it while it lies there takes its tie away for good**. `GET` gives the latest tie first, `before_id` excludes, `limit=0` gives one.
+- **Files of cards:** `PUT` and `DELETE` answer 202 and are mostly done by the next request, but not always: **read until it shows**. The same goes for what a deletion takes off `…/links` (seen: a deleted file still named its cards right after). A uuid of no file is accepted and tied to nothing; a file that is not yet tied, named twice in one `PUT`, is 500 and nothing is tied. A file in the bin is hidden from its cards and comes back with its ties on restore, **but a `PUT` of it while it lies there takes its tie away for good**. `GET` gives the latest tie first, `before_id` excludes, `limit=0` gives one.
+- **Drive in amo's own page** takes neither cookies nor a key: `POST /ajax/v4/files/issue_token` answers `{ token }` (claims `exp`, `account_id`, `user_id`, four hours), which Drive takes in `X-Auth-Token`; as `Bearer` it is 401, and so is any bad token, with the CORS headers a page needs to read it. A browser may send Drive only `Content-Length`, `Content-Type`, `X-Auth-Token` and `Authorization`: not `X-Requested-With`. A part typed `text/plain` goes without a preflight and keeps the type of the session. The token of a person is held to the quota (402), and the employee needs no right of an integration.
 - `GET /api/v4/files/links?uuid[]=…` (in no reference): the cards of up to 200 files, those without cards left out; 201 are 400, `uuid=a,b` finds nothing.
 - **A field of the type `file`** takes exactly one `{ value: { file_uuid } }`: name, size and main version amo takes from the file and ignores what is written there, another version too. Of a uuid of no file it keeps what was sent, 200. Read back with `is_deleted`. Over a value it holds, a uuid it does not know keeps the name and size of the one before. Seen once: the first value of a file was kept with an empty name and size 0; written again it was whole.
 
@@ -170,16 +178,20 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - A note asked by the address of another kind of card is 204.
 - **A change replaces `params` whole** and may change the type. amo demands the card of the note and does not look at it: the answer repeats what it was told, the note stays. The author and the moment of creation stay. A missing note: 400 «Код ошибки 225».
 - **Only a `common` note is pinned**: `pin` of another, or of a missing one, is 404. `with=is_pinned` tells.
-- `filter[entity_id]` takes the place of the card of the path. One type amo does not know in `filter[note_type]` and it filters by none. A `to` without a `from` is ignored, `from=0` finds nothing.
+- `filter[entity_id]` takes the place of the card of the path. One type amo does not know in `filter[note_type]` and it filters by none. A `to` without a `from` is ignored, `from=0` finds nothing. Of two orders amo takes the first.
 - **New notes for several cards, one of which is not there: the others are written**, and the answer is 400 «Error 226» naming the places that were not (`errors`: a list when they stand first, else an object by place), with no id of the written ones. A wrong value writes none.
-- A text keeps `U+0000`: a database may refuse it.
+- A text keeps `U+0000`: a database may refuse it. The text of an ordinary note comes back trimmed.
+- In events (`with=note`) the texts of ordinary notes and of task results come with entities; those of service messages, sms and places do not, nor do task texts. A task and its result read by the task itself come as written.
 - The list of the notes of all buyers never answers with any filter (not seen by ourselves; in an account with two buyers it did, in 1.2 s). The list of a kind of cards gives every type a key writes.
 
 ## Tasks
 
 - A task needs no card. A card's id without its kind is 400 «Код ошибки 235»; a kind without an id gives a task with no card. **The card is checked when a task is made, never after**: a change moves it to a card that is not there.
-- A result completes a task whatever is said beside it; `is_completed: false` takes it away. Every result written is an event `task_result_added`, of a completed task too.
-- **A result for a completed task within the second of its last change: 400 «Task not modified»**, nothing written. A change that changes nothing is otherwise 200 and leaves `updated_at`; a kind without an id within that second can be «not modified» too.
+- A result completes a task whatever is said beside it; `is_completed: false` takes it away. Every result written anew is an event `task_result_added`, of a completed task too; the same words again are not.
+- Two new tasks in one request, one for a card that is not there: neither is made, whichever stands first.
+- A change keeps `created_by`, `created_at`, `updated_by` and `updated_at`; a creation all of them but `updated_at`.
+- Of two orders amo takes the first: tasks of one term stay by id upwards in either direction.
+- **A result for a completed task within the second of its last change: 400 «Task not modified»**, nothing written of that one. In a PATCH of several the others are written, and the missing ones are not named. A change that changes nothing is otherwise 200 and leaves `updated_at`; a kind without an id within that second can be «not modified» too.
 - **A PATCH of several leaves the missing out of a 200** without a word; when all are missing, 400 «Error 282.». One task twice is written once, the later words over the earlier, answered with the first place.
 - `filter[responsible_user_id]` of a person not in the account is ignored: everybody's tasks. A `filter[task_type]` amo does not know refuses the list («Invalid filter task type»). Unlike notes, tasks take a `to` without a `from`. `filter[entity_id]` takes 300 ids.
 - Not seen by ourselves: a type the account itself lists without a name is refused in the filter too; a change of the responsible person of many at once leaves a task's `updated_at`.
@@ -188,17 +200,19 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 
 - `POST /calls` chooses the card: of a company before a contact, the newest among several; its deal when exactly one is open. The number is looked for as written and, being digits, among the digits of the stored ones, by its end too; another prefix does not match. `phone` is 5 to 64 characters, `call_status` any number (a note takes 1 to 7), an unknown key is refused.
 - The same `uniq` twice is two calls. Nobody has any of the phones: 400 with `errors` (263, by `request_id`) and no calls; some: 200 with both. A contact made seconds before may not be found yet (not seen by ourselves).
+- The `updated_at` of a call is the moment of its arrival, not its `created_at`, unless it is sent.
+- A number with spaces finds nobody; digits after a `+` find also a number stored without one.
 - `POST /api/v2/events` (the window «a call is coming») answers 202 with the card it would show (`element_type` 1 contact, 2 deal, 3 company, `null` none) and keeps nothing. A wrong `type` is told under four names at once.
 
 ## Events
 
 - Newest first and in no other order. `limit` reaches 250, the reference says 100.
-- A second holding a hundred events and more gives some of them only to `[T,T]`, others only to `[T,T+1]`: whoever must lose none reads both (not seen by ourselves).
-- `filter[entity_id]` takes 10 ids beside exactly one `entity`; `filter[created_by]` 10 people who are in the account (0 is the robot, as which a key writes unless `created_by` names a person). `filter[created_at][to]` without `from` is refused.
-- **Borders of time**: `[T,T+1]` and wider always finds second T; `[T,T]` and `[T-1,T]` find it at one time and not at another.
-- **Inside one second there is no order**: the pages of a second overlap and leave some events out, the same ones for the same page size. Of 134 events of one second, pages of 10 gave 127, of 25 gave 133, of 50 and more all of them.
-- **A tie moves no `updated_at`** of either card. It is told by `entity_linked` (`value_after`) or `entity_unlinked` (`value_before`), one event for each side.
-- Two contacts merged by amo's own page: the one taken in is `contact_deleted`, the survivor `entity_merged`, their ties move by `entity_unlinked` and `entity_linked`.
+- `filter[entity_id]` takes 10 ids beside exactly one `entity`; `filter[created_by]` 10 people who are in the account (0 is the robot, as which a key writes unless `created_by` names a person). `filter[created_at][to]` without `from` is refused; `from` of 0 and of -1 are honoured. `value_before` and `value_after` by `value` take no heed of the case of letters.
+- **A range that ends on second T holds only a part of it**: of a second of 160 events `[T,T]` and `[T-1,T]` gave the same 27, `[T,T+1]` and wider all 160. So `[T,T]` finds one event of second T and not another.
+- **Inside one second there is no order**: the pages of a second overlap and leave some events out, the same ones for the same page size. Of 134 events of one second pages of 10 gave 127, of 25 gave 133, of 50 and more all of them; of 14, pages of 5 and of 4 gave 13, of 6 and 8 all.
+- **A tie between cards moves no `updated_at`** of either. It is told by `entity_linked` (`value_after`) or `entity_unlinked` (`value_before`), one event for each side. **A tie of a list's element with a deal does move the deal's `updated_at`** (tied and untied, measured together); the deal's event names the element with `link.entity.type: false`, the element's own event (`entity_type: catalog_element`) names the deal.
+- Two contacts merged by amo's own page: the one taken in is `contact_deleted`, the survivor `entity_merged`, their ties move by `entity_unlinked` and `entity_linked`. **Its notes are not moved but copied** to the survivor under new ids with their old `updated_at` (its common ones told as `common_note_deleted`, the copies by no event); its tasks are made anew under new ids (`task_added`, `task_deleted`).
+- **A time of the writer's own**: a deal ignores `updated_at` written to it (amo sets its clock, though a `PATCH` answers with what was sent); a contact keeps the one it is created with, a note the one it is created or changed with, a task the one it is changed with. A `created_at` in the past is kept, and the `…_added` event is dated by it: such a thing lands behind every reading by time.
 - A `filter[type]` amo does not know is refused; `custom_field_{id}_value_changed` goes alone, `custom_field_value_changed` finds the changes of every field. `value_before` and `value_after` each go with their types; a list in brackets answers 500 for `responsible_user_id`, filters nothing for `custom_field_values`: one string with commas works.
 
 ## Lists and their elements
@@ -207,7 +221,12 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - Numbers and prices are read back as strings. A name is cut at 255 characters; a name of emoji alone is no name. 251 elements in one `POST` are refused whole.
 - A `PATCH` of several with a missing id answers 400 and writes the others; a wrong value writes nothing.
 - A list that is not there: `GET` of its elements 400 «Error 288.», `POST` 400 «Error 298.», not 404.
+- Read by `GET`, the times of a list are behind by the UTC offset of the account; in the answer to a write they are not.
 - One list of invoices to an account («You can't add invoices catalogs anymore»); a list of products is made by `POST /api/v2/products_settings` `{ "enabled": true }` (not `enable`), `POST /catalogs` refuses one with 402. Right after it a `GET` may still answer the old state.
+- `links` of a card come all at once: 60 ties, no `next` and no pages, whatever `limit` and `page` say. A link without `quantity` has 1, and a link sent again without it goes back to 1. For buyers, as for deals, a link with a tie that cannot be made writes the others and answers 400; to `unlink` what is not there is 204.
+- An invoice's sum (`BILL_PRICE`) is the caller's: it does not follow the lines. A line's VAT is `vat_rate_value` (percent), added into `total_sum` when the invoice has «VAT on top»; `vat_rate_id` is kept and counts nothing; `bonus_points_per_purchase` is kept. A line written back as read is refused for `total_sum`, `is_discount_recalculated`, `is_total_sum_recalculated` and an empty `unit_type` or `description`.
+- `chained_list` values are `{ catalog_id, catalog_element_id }` with no `value`, both ways; an element that is not there is taken. A chain of two lists needs the second to have a `linked_entity` field searching the first.
+- With `supplier_field_values` a supplier carries its name and requisites, without it `entity_id` alone.
 - An invoice without `BILL_STATUS` is refused («Error 285.»). An item without price or quantity is taken as nought; a percentage that does not divide is turned into a sum, told in `_embedded.warning.message`.
 - A key of an amoCRM account is refused by Kommo's AI host (403).
 - A deal's elements with their products take the same two requests, about 0.6 s, either way: the card `with=catalog_elements` or its `links`, then the elements by ids. The ties alone are quicker by `links` (about 0.25 s against 0.35 s).
@@ -232,7 +251,9 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - Of one field amo answers 404 «Custom field not found», of a change or a removal too; in a change of several a missing id refuses the whole request (`NotSupportedChoice` at `id`, the place in `request_id`), nothing is written.
 - **The list of options is replaced whole**: one left out is gone, with its value in every card; one sent without `id` gets a new one, even with the text of an old one.
 - A removed field takes its values off every card. `code` and `type` cannot be changed, `group_id` cannot be taken off.
-- `required_statuses`: one pipeline per closed stage (142, 143); a closed stage that leaves the list takes the others with it. `hidden_statuses` are dropped by a creation, and only a change of one field answers truly of them.
+- `required_statuses`: one pipeline per closed stage (142, 143); a closed stage that leaves the list takes the others with it. `hidden_statuses` are dropped by a creation, and only a change of one field answers truly of them; of a closed stage amo keeps the main pipeline, whichever is named.
+- A field of a list keeps neither `group_id` nor `required_statuses`: 200 and no word. A field without options, a callback or a reminder passes over what it is given; `search_in` of a linked field cannot be changed (`NotEqual`).
+- A batch answers the `group_id` a field had before it.
 - 200 fields to a card entity: the whole batch is refused (`TooMany`, «Limits overflow»).
 - **New options are written one by one** (about 13 ms each; kept ones cost nothing) and the gateway gives up after 20 s: a creation of 3000 answered 504 and left a field with 1634 of them.
 - A change of a group reaches the `group_id` of its fields only when a field is written; so does the removal of a group. A group's place beyond the next one becomes the next one.
@@ -245,7 +266,7 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - One that holds deals is not removed (422), a missing one answers 400 `NotSupportedChoice` at `id`. The main one cannot be unset, only replaced; `/pipelines` ignores `page` and `limit`.
 - A change of a pipeline is answered without the stage of incoming requests.
 - **A change of a stage is a change of all of it**: what is not named is lost (the name empties, the colour becomes `#fffeb2`). The incoming and the closed stages cannot be changed; a closed one gets its own name only by the creation of the pipeline.
-- **A removed stage moves its deals to another without a word.**
+- **A removed stage moves its deals to the first ordinary stage without a word**, wherever it stood. Removing the main pipeline makes another the main one; one whose deals are all in the bin is removed.
 - Stage sorts are 1 to 10000, a name is kept up to the first emoji. amo takes 21 colours; its own stages carry others, which no write takes back.
 - Descriptions (`with=descriptions`): one for each of `newbie`, `candidate`, `master`, up to 1000 characters; an empty text removes one. Their `created_at` is text, `2026-12-31 18:00:00`.
 - Reasons of loss can be made, changed and removed though the reference has no writes. **A new reason renumbers the `sort` of all the others.**
@@ -256,6 +277,7 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - Only an administrator's key reads people and roles: 403 «Admin access only» (not seen by ourselves). `/users/0` is 404.
 - More people than the plan allows: 400 «User limit (100) exceeded», none is made (not seen by ourselves).
 - A change of a role replaces the rights of each entity named, the rest stays. A role made with few rights is answered with all of them.
+- The list of people carries the `lang` of each, as one person does.
 - `GET /api/v4/currencies` is in no reference: every currency as `{ code }`.
 - One unknown value of `with` refuses the whole question about the account: 400 «Invalid with».
 
@@ -264,12 +286,70 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - A key that belongs to no widget lists all of them, installs and removes. Installing again replaces the settings; a key of `settings_template` marked required cannot be left out, an unknown one is refused.
 - Removing a widget that is not installed is 204, a widget that is not there 404.
 
+## Deleting and writing by amo's page
+
+- Its answers to a deletion lie: «success» about what was never there, «fail» when all but one are gone, the same words for no right and gone already (companies are called contacts in them); a repeated deletion of a note is 200 `no note`, of a task 400 `fail`. An address for contacts deletes a company with that id too.
+- A list of several catalogs in `catalogs/set` is a 500 with a page of HTML, one id works.
+- A move or a new responsible person by `ajax/leads/multiple` says «success» to a stage or a person that does not exist.
+
+## The quick way
+
+Where amo has two ways to one thing. Measured in December 2026 on technical accounts: the median of three runs at 5 requests a second, with 60 deals, 40 contacts, 10 companies, 250 tasks and 500 notes. The rows about 250 cards, jobs, the order of notes, list elements and `links/set` carry the numbers of their own sections.
+
+| Two ways                                                                                                                                | Measured                                                                                                                                                          | Which to take                                                                                              |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Filter by a custom field: the official filter (a paid package) or amo's page list naming the cards, then the official list reading them | the page way 3 requests, 0.89 s; the same 20 cards by id 1 request, 0.29 s. The paid filter is not bought on our accounts                                         | `pages({ fields })` takes the official one where the account has the package, else the page                |
+| What changed since a moment: the old `/api/v2` lists (`If-Modified-Since`) or API v4 (`filter[updated_at]`; it ignores the header)      | 60 deals 0.34 s and 0.32 s; 50 contacts 0.35 s and 0.36 s; 250 tasks 0.25 s (1 request) and 0.37 s (2); 500 notes 0.47 s (2) and 0.64 s (3)                       | `pages({ updated })` and `/walk`; `private.old` when many notes or tasks matter more than the other shapes |
+| The account in one answer (`private.account()`) or by its parts (account, three lists of fields, pipelines, users)                      | 1 request, 0.23 s; 6 requests, 1.2 s                                                                                                                              | `directory`, which remembers; `private.account()` for the whole picture at once                            |
+| Many cards at once: a background job or the official `PATCH`                                                                            | a job is accepted in 0.2 to 0.4 s and done in 1 to 4 s for 50, 3 to 20 s for 250; the `PATCH` answers in 0.8 to 4 s and 3 to 16 s                                 | `updateMany` up to 250, `private.jobs` for tags, filters and more                                          |
+| 250 cards in one request or 50                                                                                                          | 250 deals 8 s to create and 4 s to change, 50 deals 2 s and 1 s; the gateway gives up after 20 s                                                                  | 50 a request                                                                                               |
+| Links of many cards: `linksOf` or `links` card by card                                                                                  | 50 cards in 1 request, 0.20 s; one card 0.19 s, so 50 of them are 10 s of your share                                                                              | `linksOf`                                                                                                  |
+| `with` or another request                                                                                                               | a deal with contacts and elements 1 request, 0.23 s, the deal and then its links 2, 0.45 s; a page of 60 with contacts 0.33 s, the page and then `linksOf` 0.55 s | `with`                                                                                                     |
+| Cards by their ids: at once or one by one                                                                                               | 50 cards 1 request, 0.35 s; one card 0.25 s                                                                                                                       | `byIds`                                                                                                    |
+| Notes of many cards: the common list or card by card                                                                                    | 10 cards: 1 request, 0.20 s; 10 requests, 1.9 s                                                                                                                   | `notes(kind).pages({ entity_id })`                                                                         |
+| Search: amo's header or `query` in three lists                                                                                          | 1 request, 0.30 s (counts and the first five of each); 3 requests at once, 0.37 s                                                                                 | `private.search` for a glance, `pages({ query })` for the cards                                            |
+| People: `private.people()` or `users`                                                                                                   | 0.17 s and 0.20 s with 3 people; with many the official list is megabytes, 50 a page                                                                              | `directory.people()`; `private.people()` for phones, departments and pictures at once                      |
+| How much stands in the stages: `private.sums` or reading the deals                                                                      | 0.26 s and 0.46 s for 60 deals, and the reading grows with their number                                                                                           | `private.sums`                                                                                             |
+| A day's tasks with the names of their cards: the page's calendar or `tasks.pages` and `byIds`                                           | 2 requests, 0.59 s; 3 requests, 0.78 s                                                                                                                            | `private.tasks.calendar` (up to 1000 tasks a day)                                                          |
+| Accepting incoming requests: one by one or a batch by their deals                                                                       | 5 requests, 2.3 s; 1 request, 1.0 s                                                                                                                               | `private.unsorted.accept` for many, `unsorted.accept` for one                                              |
+| A deal with its contact and company: `POST /leads/complex` or three writes                                                              | 1 request, 0.61 s; 3 requests, 1.1 s                                                                                                                              | `createComplex`: all or nothing                                                                            |
+| An incoming request from a form: `POST /leads/unsorted/forms` or `/leads/complex` with `metadata`                                       | 0.55 s and 0.49 s, one request each                                                                                                                               | `unsorted.addForm`: a repeat finds what had arrived                                                        |
+| A bot run: `/api/v4/bots/{id}/run` or `/api/v2/salesbot/run`                                                                            | not a matter of speed: they differ in what they tell (Bots, above)                                                                                                | `bots.run`; `bots.runOld` where its flag is wanted                                                         |
+| Files of Drive: one list by `filter[uuid]` or file by file                                                                              | 10 files: 1 request, 0.07 s; 10 requests, 0.31 s                                                                                                                  | `byUuids`                                                                                                  |
+| Order of a walk over notes: by `id` or by `updated_at`                                                                                  | a page of 250: 0.2 s and 0.8 s                                                                                                                                    | by `id`, as `/walk` does                                                                                   |
+| Elements of a deal's lists with their products: the card `with=catalog_elements` or its links                                           | 0.6 s either way; the ties alone 0.25 s by `links`, 0.35 s by the card                                                                                            | either                                                                                                     |
+| Quantities of linked elements: `link` or `ajax/v1/links/set/`                                                                           | 0.23 s each                                                                                                                                                       | `link`                                                                                                     |
+
 ## Not seen by ourselves
 
+- A buyer with no date of the next purchase may come with `next_date` before the year one (`-62169990616`); the library reads it as `null`.
 - An upload session older than 24 hours answers 404 (the reference).
 - Drive now and then answers 500 `ErrInternalServer` to a list, never twice in a row (autumn 2026).
 - 402 on an account that has paid, for minutes, mostly at night (summer and autumn 2026).
 - 400 «Возникла системная ошибка. Пожалуйста, повторите попытку.»: a passing fault under the code of a wrong request (spring 2026).
 - 504 after 20 s to a creation of 250 deals, all of which exist (December 2026).
 - Followers of a deal (`GET /leads/{id}/subscriptions`) with anything in them: a deal without any is 204, a deal that is not there 404 «Entity not found». The paid filter itself, measured only by reading another account.
-- 403 to everything: the account is closed for too many requests. An account over its plan: 400 «Not enough rights» to a PATCH of a deal, 400 «Payment Required» to a new one, 400 «Код ошибки 205» to a new contact (December 2026).
+- 403 to everything: the account is closed for too many requests. An account over its plan: 400 «Not enough rights» to a PATCH of a deal, 400 «Payment Required» to a new one, 400 «Код ошибки 205» to a new contact (December 2026). A PATCH of several names each refused deal: 400 `{ errors: { id: "Not enough rights" } }`.
+- 429 comes without `Retry-After` and no answer counts the requests left; going on past it closes the account (403) for a while.
+- An account that is not paid for: 402 to writes at once, to reads after 30 days.
+- A single request now and then gets no byte for 15 to 60 s (or a 504 after 20 s) while the same asked again is answered in a second.
+- In a partial outage the lists of notes, files, people, pipelines, catalogs, incoming requests and tags time out while deals, contacts and events are answered.
+- 500 as JSON («Internal Server Error», `type` httpstatus.es) and 500 to 504 as a page of HTML, for minutes at a time.
+- A 200 with an empty body or the JSON `null`; a 400 without words. Both have come from a loaded account.
+- A wide range of time of a busy account never answers (30 s and more) or is 504, while half of it answers in under a second; deep pages of a large list are slow (notes page 1500: 15 s).
+- A page of 250 heavy cards now and then fails where 150 or 50 pass.
+- A page in the middle of a list may be short (249 of 250) and without `_links.next`: only 204 ends a list.
+- A 404 of `GET /account` often passes by itself (also «File not found.» from amo's backend). `GET /oauth2/account/subdomain` answers 200 even for a removed integration: it only reads the key.
+- A request from an address outside the account's IP white list: 401 to everything, the exchange of keys too («Некорректные учетные данные»).
+- A task type of another integration: 403 «Client UUID mismatch».
+- amo's page may hand a widget a `disposable_token` from its cache that has expired already: ask anew past the cache.
+- A new message to the chats host is now and then answered 404 and taken later; 402 `PAYMENT_ERROR` blocks incoming messages; 403 «sender blocked by receiver»; a disconnect is a `DELETE` (a `POST` is an empty 404), of an account that is not connected a JSON 404 `ORIGIN_ACCOUNT_NOT_FOUND`, signed for another method 403 `ORIGIN_INVALID_SIGNATURE`. amo fetches the `media` of a message after it has taken it.
+- A chat history that passes over `offset` repeats one page for ever, an empty chat is 204. A thread of mail asked without parameters gives 10 letters; a closed mailbox is 403, a removed thread 404 or 410.
+- A form or a call of a known client that reaches amo by its own telephony or forms may go straight to «taken from incoming» (`created_by` 0), never shown among the requests.
+- amo adds mail with a time long past: it lands behind every window already read.
+- An event of a changed responsible person with empty `value_before` and `value_after` (once in years); now and then a move between stages leaves no event.
+- An empty map of the page addresses comes as `[]` or `{}`, a map with consecutive keys as a list.
+- People of the first department come with the group 0 or none.
+- `get_managers_with_group` is now and then 403 to a key: read `/users` instead.
+- Texts of old accounts hold `U+0000` and halves of surrogate pairs.
+- The calendar of the page asked for several days answers with part of the tasks.

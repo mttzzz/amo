@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from './answers.ts'
 import { bounded, pagesByIds } from './by-ids.ts'
@@ -7,7 +7,9 @@ import type { WriteOptions } from './fields.ts'
 import { Draft, NOTE_LIMIT, seconds } from './inputs.ts'
 import { inRange, type Page, pagesOf, rangeQuery, type TimeRange } from './pages.ts'
 import { changeMany, type Changed, checkId, getOne, removeOne, writeMany, writeOne } from './requests.ts'
-import { type EntityType, type Note, noteShape } from './shapes.ts'
+import type { EntityType } from './shapes/common.ts'
+import { type Note, noteShape } from './shapes/note.ts'
+import { softObject } from './shapes/soft.ts'
 import { keepable } from './text.ts'
 import type { Transport } from './transport.ts'
 
@@ -390,7 +392,7 @@ const number = z.coerce.number().nullish()
 /* The text of an ordinary note and of a key action comes back with `&`, `<`, `>` and `"` as entities; no other is escaped. */
 export const unescaped = (escaped: string): string =>
   escaped.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&amp;', '&')
-const readCall = z.looseObject({
+const readCall = softObject({
   uniq: many,
   duration: number,
   source: some,
@@ -399,11 +401,11 @@ const readCall = z.looseObject({
   call_result: many,
   call_status: number,
 })
-const readService = z.looseObject({ service: some, text: z.string() })
-const readSms = z.looseObject({ text: some, phone: many })
-const readTargeting = z.looseObject({ contacts: z.array(z.coerce.number()), campaign: some, service: some })
+const readService = softObject({ service: some, text: z.string() })
+const readSms = softObject({ text: some, phone: many })
+const readTargeting = softObject({ contacts: z.array(z.coerce.number()), campaign: some, service: some })
 /* Letters: amo takes none from a key. As its mirrors keep them; not seen by ourselves. */
-const readMail = z.looseObject({
+const readMail = softObject({
   thread_id: number,
   message_id: many,
   subject: some,
@@ -415,25 +417,25 @@ const readMail = z.looseObject({
 })
 
 const READ = {
-  common: z.looseObject({ text: z.string().transform(unescaped) }),
+  common: softObject({ text: z.string().transform(unescaped) }),
   call_in: readCall,
   call_out: readCall,
   service_message: readService,
   extended_service_message: readService,
-  message_cashier: z.looseObject({ status: some, text: some }),
-  geolocation: z.looseObject({ text: some, address: some, longitude: number, latitude: number }),
+  message_cashier: softObject({ status: some, text: some }),
+  geolocation: softObject({ text: some, address: some, longitude: number, latitude: number }),
   sms_in: readSms,
   sms_out: readSms,
-  attachment: z.looseObject({ file_uuid: z.string(), version_uuid: some, file_name: some, original_name: some }),
-  dropbox_attachment: z.looseObject({ filename: some, link: some }),
-  site_visit: z.looseObject({ url: z.string() }),
-  link_followed: z.looseObject({ url: z.string() }),
+  attachment: softObject({ file_uuid: z.string(), version_uuid: some, file_name: some, original_name: some }),
+  dropbox_attachment: softObject({ filename: some, link: some }),
+  site_visit: softObject({ url: z.string() }),
+  link_followed: softObject({ url: z.string() }),
   targeting_in: readTargeting,
   targeting_out: readTargeting,
-  invoice_paid: z.looseObject({ service: some, text: some, icon_url: some }),
+  invoice_paid: softObject({ service: some, text: some, icon_url: some }),
   /* Written as `name`, told as `text`. */
-  key_action_completed: z.looseObject({ text: z.string().transform(unescaped).nullish() }),
-  ai_result: z.looseObject({ talk_id: number, text: some }),
+  key_action_completed: softObject({ text: z.string().transform(unescaped).nullish() }),
+  ai_result: softObject({ talk_id: number, text: some }),
   mail_message: readMail,
   amomail_message: readMail,
 }

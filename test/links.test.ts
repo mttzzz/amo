@@ -57,6 +57,47 @@ test('of several ties amo makes what it can and refuses the whole: the outcome i
   expect(await amo.leads.links(12)).toHaveLength(1)
 })
 
+test('a refusal of a link names nobody: who is not there is asked for, and named where he was given', async () => {
+  const { server, amo } = await start(SEED)
+  const told = async (work: Promise<unknown>) => {
+    const { kind, faults } = await refusalOf(work)
+    return [kind, ...faults.map(({ path, code }) => `${path} ${code}`)]
+  }
+  expect(await told(amo.leads.link(11, { contacts: [999] }))).toEqual(['invalid', 'contacts.0 not_found'])
+  expect(await told(amo.leads.link(11, { contacts: [5, 999], companies: [998] }))).toEqual([
+    'unknown_outcome',
+    'contacts.1 not_found',
+    'companies.0 not_found',
+  ])
+  /* Nothing can have been tied when each of the ties lacks its card. */
+  expect(await told(amo.leads.link(11, { contacts: [999], companies: [998] }))).toEqual([
+    'invalid',
+    'contacts.0 not_found',
+    'companies.0 not_found',
+  ])
+  /* An element that its list has not, and one of a list that is not there. */
+  const elements = [
+    { id: 31, catalog_id: 30 },
+    { id: 33, catalog_id: 30 },
+    { id: 32, catalog_id: 77 },
+  ]
+  expect(await told(amo.leads.link(11, { catalog_elements: elements }))).toEqual([
+    'unknown_outcome',
+    'catalog_elements.1 not_found',
+    'catalog_elements.2 not_found',
+  ])
+  /* The card itself, once however many ties name it. */
+  expect(await told(amo.leads.link(99, { contacts: [5, 6] }))).toEqual(['invalid', 'id not_found'])
+  const many = amo.leads.linkMany([
+    { id: 99, contacts: [5] },
+    { id: 12, contacts: [6, 999] },
+  ])
+  expect(await told(many)).toEqual(['unknown_outcome', '0.id not_found', '1.contacts.1 not_found'])
+  /* A question about a refused write that fails does not take the place of its outcome. */
+  server.trap('html', { on: 'GET /api/v4/contacts' })
+  expect(await told(amo.with({ attempts: 1 }).leads.link(11, { contacts: [5, 999] }))).toEqual(['unknown_outcome'])
+})
+
 test('the main contact is the one said to be, and a deal has one company', async () => {
   const { amo } = await start(SEED)
   await amo.leads.link(11, { contacts: [5, 6], companies: [7] })

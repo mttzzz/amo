@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { AmoError, type Fault } from './errors.ts'
 import type { Answer } from './transport.ts'

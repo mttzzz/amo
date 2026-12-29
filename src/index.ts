@@ -33,17 +33,24 @@ export type {
   ElementWith,
   ProductsSettings,
 } from './catalogs.ts'
+export type {
+  Customer,
+  CustomerChange,
+  CustomerInput,
+  CustomerListOptions,
+  Customers,
+  CustomerWith,
+} from './customers.ts'
+export type {
+  BuyerTransactions,
+  PointsChange,
+  Transaction,
+  TransactionInput,
+  Transactions,
+} from './customers/purchases.ts'
 export {
-  type BuyerTransactions,
-  type Customer,
-  type CustomerChange,
-  type CustomerInput,
-  type CustomerListOptions,
-  type Customers,
   type CustomerStatus,
   type CustomerStatuses,
-  type CustomerWith,
-  type PointsChange,
   type Segment,
   SEGMENT_COLORS,
   type SegmentChange,
@@ -52,10 +59,7 @@ export {
   STATUS_COLORS,
   type StatusChange,
   type StatusInput,
-  type Transaction,
-  type TransactionInput,
-  type Transactions,
-} from './customers.ts'
+} from './customers/statuses.ts'
 export type { ShortLink, ShortLinkInput, ShortLinks } from './short-links.ts'
 export type { Source, SourceChange, SourceFilter, SourceInput, Sources } from './sources.ts'
 export type {
@@ -138,6 +142,7 @@ export {
   type LinkedEntityInput,
   type PayerInput,
   phonesOf,
+  startOfDay,
   type SupplierInput,
   type WriteOptions,
 } from './fields.ts'
@@ -166,23 +171,14 @@ export {
   type WritableNoteType,
 } from './notes.ts'
 export type { Page, TimeRange } from './pages.ts'
-export type {
-  Account,
-  Company,
-  Contact,
-  EntityType,
-  Field,
-  FilledField,
-  Incoming,
-  Lead,
-  Note,
-  Person,
-  Pipeline,
-  Stage,
-  Task,
-} from './shapes.ts'
+export type { Company, Contact, Lead } from './shapes/cards.ts'
+export type { EntityType, FilledField } from './shapes/common.ts'
+export type { Incoming } from './shapes/incoming.ts'
+export type { Note } from './shapes/note.ts'
+export type { Account, Field, Person, Pipeline, Stage } from './shapes/setup.ts'
+export type { Task } from './shapes/task.ts'
 export type { TaskChange, TaskEntity, TaskInput, TaskOptions, Tasks } from './tasks.ts'
-export type { AmoFetch, Observation, Tokens } from './transport.ts'
+export type { AccountKey, AmoFetch, Observation, Tokens } from './transport.ts'
 export { ACCOUNT_WITH, type AccountDetails, type AccountResource, type AccountWith, type Currency } from './account.ts'
 export type {
   CustomFieldChange,
@@ -226,6 +222,6 @@ export {
   type StageReading,
   type Stages,
 } from './pipelines.ts'
-export type { FieldsOf } from './shapes.ts'
+export type { FieldsOf } from './shapes/common.ts'
 export type { Widget, Widgets, WidgetSettings } from './widgets.ts'
 export type { Accepted, AddedRequest, CallInput, FormInput } from './unsorted.ts'

@@ -1,11 +1,12 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readAll, readBody, readList } from '../answers.ts'
 import { AmoError, isAmoError } from '../errors.ts'
 import { reasonOf } from '../never-sent.ts'
 import type { Page } from '../pages.ts'
 import { checked, checkId } from '../requests.ts'
-import type { EntityType } from '../shapes.ts'
+import type { EntityType } from '../shapes/common.ts'
+import { extra, softObject } from '../shapes/soft.ts'
 import { sleep } from '../time.ts'
 import type { Transport } from '../transport.ts'
 import { uuidShape } from './shapes.ts'
@@ -16,18 +17,39 @@ import { uuidShape } from './shapes.ts'
 /** What a file can be tied to. Buyers exist only where amo has switched them on. */
 export type FilesOf = EntityType | 'customers'
 
-const cardFile = z.looseObject({
-  file_uuid: z.string().min(1),
+/* amo keeps the uuid of a tie as it was written, and now and then takes one in capitals: a second tie beside the lower one.
+   The library reads every uuid as it sends it, in lower case. */
+const tiedUuid = z
+  .string()
+  .min(1)
+  .transform((text) => text.toLowerCase())
+
+const cardFile = softObject({
+  file_uuid: tiedUuid,
   /** Of the tie, not of the file: a later one is higher. */
   id: z.int().positive(),
 })
 export type CardFile = z.infer<typeof cardFile>
 
-const linked = z.looseObject({
+const linked = softObject({
   id: z.int().positive(),
   /** `leads`, `contacts`, `companies`, `customers`. */
   entity_type: z.string(),
-  name: z.string().nullish(),
+  name: extra(z.string().nullable()),
+  /** The responsible person. */
+  main_user_id: extra(z.int()),
+  created_by: extra(z.int().nullable()),
+  updated_by: extra(z.int().nullable()),
+  date_create: extra(z.int()),
+  date_update: extra(z.int()),
+  closest_task_at: extra(z.int().nullable()),
+  /* Of a deal. */
+  price: extra(z.number().nullable()),
+  pipeline_id: extra(z.int()),
+  status_id: extra(z.int()),
+  /* Of a contact. */
+  first_name: extra(z.string().nullable()),
+  last_name: extra(z.string().nullable()),
 })
 export type LinkedCard = z.infer<typeof linked>
 
@@ -59,7 +81,7 @@ const PAUSES_MS = [300, 1000, 3000] as const
 const uuidList = z.array(uuidShape).readonly()
 
 const oneFile = z.object({ entities: z.array(linked) })
-const manyFiles = z.object({ file_uuid: z.string(), entities: z.array(linked) })
+const manyFiles = z.object({ file_uuid: tiedUuid, entities: z.array(linked) })
 
 export function cardFiles(transport: Transport, entity: FilesOf, id: number): CardFiles {
   const path = { entity, entity_id: id }
@@ -163,7 +185,11 @@ export async function linksOfMany(transport: Transport, uuids: readonly string[]
     const answer = await transport.send(MANY_FILES, { query })
     const { elements } = readList('files', MANY_FILES, answer)
     for (const { file_uuid, entities } of readAll(manyFiles, MANY_FILES, answer, elements)) {
-      found.set(file_uuid, entities)
+      /* amo gives a row for each spelling it holds: the cards of one file are those of all of them. */
+      const known = found.get(file_uuid) ?? []
+      const isNew = (card: LinkedCard) =>
+        !known.some((one) => one.id === card.id && one.entity_type === card.entity_type)
+      found.set(file_uuid, [...known, ...entities.filter(isNew)])
     }
   }
   return found

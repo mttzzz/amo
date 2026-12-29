@@ -217,7 +217,8 @@ test('a page that has changed its shape is a loud failure, never an empty answer
   const own = createPrivate(amo.with({ attempts: 1 }))
   const reads = [own.limits(), own.people(), own.account(), own.search('Deal'), own.sums(100, [102])]
   for (const refusal of await Promise.all(reads.map(refusalOf))) expect(refusal.kind).toBe('unavailable')
-  expect((await refusalOf(own.restore('leads', [10]))).kind).toBe('unknown_outcome')
+  /* The bin is read first: nothing is written. */
+  expect((await refusalOf(own.restore('leads', [10]))).kind).toBe('unavailable')
 })
 
 test('with writes off the sums are read and nothing is removed', async () => {

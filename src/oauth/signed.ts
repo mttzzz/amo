@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 /* WHAT AMO SIGNS WITH THE SECRET OF THE INTEGRATION. Nothing here is believed before its signature is proven. */
 

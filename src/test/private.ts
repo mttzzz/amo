@@ -38,8 +38,10 @@ function takeAway({ world, now }: Ctx, type: EntityType, id: number): void {
     world.tasks.delete(task.id)
     emit(world, 'task_deleted', { type: 'tasks', id: task.id }, now)
   }
+  /* amo tells of the deletion of a common note alone. */
   for (const note of notes) {
     world.notes.delete(note.id)
+    if (note.note_type !== 'common') continue
     emit(world, 'common_note_deleted', { type, id }, now, { after: [{ note: { id: note.id } }] })
   }
   const bin = binned.get(world) ?? new Map<string, { tasks: Task[]; notes: Note[] }>()

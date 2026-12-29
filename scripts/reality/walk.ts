@@ -1,6 +1,6 @@
 import type { Amo } from '../../src/index.ts'
 import { createPrivate } from '../../src/private/index.ts'
-import { createWalk, type Cursor, type Feed, followUps, type Steps } from '../../src/walk/index.ts'
+import { createWalk, type Cursor, type Feed, type Gone, type Steps } from '../../src/walk/index.ts'
 import { first, type Json, type Section, type Side, type Tell } from './side.ts'
 
 /* WHAT A WALK OF THE WHOLE ACCOUNT STANDS ON: orders that amo obeys, the borders of a time filter, what a list leaves out,
@@ -114,13 +114,18 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   await ask('POST', `/api/v4/leads/${lead}/link`, [{ to_entity_id: contacts[0], to_entity_type: 'contacts' }])
   tellOf('a tie moves no updated_at', JSON.stringify(await moments()) === JSON.stringify(before))
   const since = `filter[created_at][from]=${linked}`
-  const told = async (types: string) =>
-    rows(await ask('GET', `/api/v4/events?filter[type]=${types}&${since}&limit=250`), 'events')
+  /* amo writes its events a moment after, now and then several seconds: one for each side is waited for. */
+  const told = async (types: string, tries = 10): Promise<string[]> => {
+    const seen = rows(await ask('GET', `/api/v4/events?filter[type]=${types}&${since}&limit=250`), 'events')
       .map(
         (event) =>
           `${event.type} ${event.entity_type} ${side.names.get(event.entity_id) ?? '<another>'} ${[...event.value_before, ...event.value_after].map((value: Json) => value.link?.entity.type).join()}`,
       )
       .toSorted()
+    if (seen.length >= 2 || tries === 0) return seen
+    await Bun.sleep(1000)
+    return told(types, tries - 1)
+  }
   tellOf('events of a tie', await told('entity_linked'))
   await ask('POST', `/api/v4/leads/${lead}/unlink`, [{ to_entity_id: contacts[0], to_entity_type: 'contacts' }])
   tellOf('events of an untying', await told('entity_unlinked'))
@@ -152,10 +157,10 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   await ask('DELETE', `/api/v4/leads/unsorted/${uid}/decline`, {})
 }
 
-/** The walk at work: a load, the changes after it, what the events tell, and what is asked by ids. */
+/** The walk at work: a load, the changes after it, what it asks after the events, and what is asked by ids. */
 async function work(amo: Amo): Promise<Json> {
   const from = now() - 2
-  const walk = createWalk(amo, { pageSize: 3, windowItems: 6, with: { leads: ['contacts'] } })
+  const walk = createWalk(amo, { pageSize: 5, windowItems: 8, with: { leads: ['contacts'] } })
   const told: Json = {}
   const contacts = await amo.contacts.createMany(
     Array.from({ length: 7 }, (_, place) => ({ name: `LIB work ${place}` })),
@@ -180,6 +185,9 @@ async function work(amo: Amo): Promise<Json> {
   for (let place = 0; place < 8; place += 1) {
     await notes.add({ note_type: 'common', params: { text: `LIB work ${place}` } })
   }
+  /* A contact that will be merged into the first, with a note of its own. */
+  const merged = contacts[5]?.id ?? 0
+  const kept = await amo.contacts.notes(merged).add({ note_type: 'common', params: { text: 'LIB work merged' } })
   const request = await amo.unsorted.addForm({
     source_name: 'LIB work',
     source_uid: `LIB-work-${from}`,
@@ -188,6 +196,16 @@ async function work(amo: Amo): Promise<Json> {
     lead: { name: 'LIB work incoming' },
   })
   const ours = new Set<number>([...leads, ...contacts, ...tasks].map(({ id }) => id))
+
+  const namesOf = (kind: string, created: readonly { id: number }[]) =>
+    created.map(({ id }, place) => [id, `${kind} ${place}`] as const)
+  const names = new Map([
+    ...namesOf('deal', leads),
+    ...namesOf('contact', contacts),
+    ...namesOf('task', tasks),
+    [kept.id, 'the merged note'] as const,
+  ])
+  const called = (ids: readonly number[]) => ids.map((id) => names.get(id) ?? '<another>').toSorted()
 
   /* What each feed gives of what has been made, by name or text. */
   const nameOf = (step: Steps<Feed>, item: object): string | undefined => {
@@ -201,31 +219,32 @@ async function work(amo: Amo): Promise<Json> {
   }
   const read = async (cursors: Cursor[]) => {
     const found = new Map<string, Set<string>>()
-    const events = []
-    const again: Cursor[] = [...cursors]
+    const gone: Gone[] = []
     for await (const step of walk.run(cursors)) {
-      const seen = found.get(step.feed) ?? new Set<string>()
-      found.set(step.feed, seen)
+      const feed = step.isFollowUp ? `after events: ${step.feed}` : step.feed
+      const seen = found.get(feed) ?? new Set<string>()
+      found.set(feed, seen)
       for (const item of step.items) {
         const label = nameOf(step, item)
         if (label !== undefined)
           seen.add(step.feed === 'events' ? `${label} ${Number(Reflect.get(item, 'entity_id'))}` : label)
       }
-      if (step.feed === 'events') events.push(...step.items)
-      again[step.index] = step.cursor
+      gone.push(...step.gone)
+      if (step.failure) seen.add(`failed ${step.failure.kind}`)
     }
     const result = Object.fromEntries(
-      [...found].map(([feed, names]) => [
+      [...found].map(([feed, labels]) => [
         feed,
-        feed === 'events' ? names.size : [...names].toSorted((a, b) => a.localeCompare(b)),
+        feed === 'events' ? labels.size : [...labels].toSorted((a, b) => a.localeCompare(b)),
       ]),
     )
-    return { result, events, again }
+    return { result, gone }
   }
 
   const feeds = ['leads', 'contacts', 'companies', 'tasks', 'notes:leads', 'unsorted'] as const
+  await Bun.sleep(5000)
   const loaded = await read([
-    ...feeds.map((feed) => walk.load(feed, { from })),
+    ...feeds.map((feed) => walk.load(feed, feed === 'unsorted' ? {} : { from })),
     walk.load('events', { from, types: ['lead_added', 'contact_added'] }),
   ])
   told.load = loaded.result
@@ -235,28 +254,23 @@ async function work(amo: Amo): Promise<Json> {
   await amo.leads.update(leads[2]?.id ?? 0, { name: 'LIB work changed' })
   await amo.leads.link(leads[3]?.id ?? 0, { contacts: [contacts[6]?.id ?? 0] })
   await createPrivate(amo).remove('leads', [leads[4]?.id ?? 0])
+  await createPrivate(amo).duplicates.merge('contacts', [contacts[0]?.id ?? 0, merged])
   await Bun.sleep(3000)
-  const changed = await read([
-    walk.changes('leads', { since: tick, overlap: 0 }),
-    walk.changes('tasks', { since: tick, overlap: 0 }),
-    walk.changes('events', { since: tick, overlap: 0 }),
-  ])
-  told.changes = { leads: changed.result.leads, tasks: changed.result.tasks ?? [] }
-  const noticed = followUps(changed.events)
-  const namesOf = (kind: string, created: readonly { id: number }[]) =>
-    created.map(({ id }, place) => [id, `${kind} ${place}`] as const)
-  const names = new Map([...namesOf('deal', leads), ...namesOf('contact', contacts), ...namesOf('task', tasks)])
-  const called = (ids: readonly number[]) => ids.map((id) => names.get(id) ?? '<another>').toSorted()
-  told['followUps: deleted deals'] = called(noticed.deleted.leads.map(({ id }) => id))
-  told['followUps: deleted tasks'] = called(noticed.deleted.tasks.map(({ id }) => id))
-  told['followUps: linked'] = [...called(noticed.linked.leads), ...called(noticed.linked.contacts)]
+  const changed = await read([walk.changes('events', { since: tick, overlap: 0 })])
+  for (const [feed, labels] of Object.entries(changed.result)) {
+    if (feed !== 'events') told[feed] = labels
+  }
+  /* A step may say it again, as it may give an item again. */
+  const gone = new Set(changed.gone.map(({ feed, id }) => `${feed} ${names.get(id) ?? '<another>'}`))
+  told['after events: gone'] = [...gone].toSorted((a, b) => a.localeCompare(b))
 
-  const by = await walk.byIds(
+  for await (const by of walk.byIds(
     'leads',
     leads.map(({ id }) => id),
-  )
-  told['byIds: missing'] = called(by.missing.map(Number))
-  told['byIds: found'] = by.items.length
+  )) {
+    told['byIds: missing'] = called(by.missing.map(Number))
+    told['byIds: found'] = by.items.length
+  }
 
   if (request.uid) await amo.unsorted.decline(request.uid)
   return told

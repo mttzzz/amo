@@ -516,6 +516,112 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   await notify('of two deals', { add: [{ type: 'phone_call', phone_number: '375290000102', users: [NOBODY] }] })
   await notify('of nobody', { add: [{ type: 'phone_call', phone_number: '+375290000999', users: [NOBODY] }] })
 
+  /* What a review of the library asked of amo. */
+  const till2 = till + 500
+  const pairTask = { text: 'LIB pair', complete_till: till2 }
+  const ofNobody = { ...pairTask, entity_id: 1, entity_type: 'leads' }
+  await refuse('two tasks, the second of nobody', 'POST', '/api/v4/tasks', [pairTask, ofNobody])
+  await refuse('two tasks, the first of nobody', 'POST', '/api/v4/tasks', [ofNobody, pairTask])
+  await found(
+    'tasks of the term of those pairs',
+    `filter[complete_till][from]=${till2 - 1}&filter[complete_till][to]=${till2 + 1}`,
+  )
+
+  /* «Task not modified» is of one second: both writes within one of amo's, or asked again. */
+  const updatedAt = (body: Json): number | undefined => body?._embedded?.tasks?.[0]?.updated_at ?? body?.updated_at
+  const atOnce = async (what: string, address: string, earlier: unknown, later: unknown) => {
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await Bun.sleep(1100)
+      const before = await ask('PATCH', address, earlier)
+      const after = await ask('PATCH', address, later)
+      if (after.status === 200 && updatedAt(before.body) !== updatedAt(after.body)) continue
+      tell(what, { status: after.status, type: '', body: Object.values(after.body?.errors ?? {}) })
+      return
+    }
+  }
+  const p = await newTask('pair p', { ...pairTask, text: 'LIB pair p' })
+  const q = await newTask('pair q', { ...pairTask, text: 'LIB pair q' })
+  const done = { is_completed: true, result: { text: 'r' } }
+  await atOnce('a result twice at once', `/api/v4/tasks/${p}`, done, { result: { text: 'other' } })
+  await atOnce(
+    'a batch with a result twice at once',
+    '/api/v4/tasks',
+    [{ id: p, ...done }],
+    [
+      { id: p, ...done },
+      { id: q, text: 'LIB written beside' },
+      { id: 1, text: 'x' },
+    ],
+  )
+  await taskOf('the one beside the refused', q)
+
+  /* The order of ties: a second key is asked for. */
+  const tied = `filter[id][]=${p}&filter[id][]=${q}`
+  for (const order of ['order[complete_till]=asc&order[id]=desc', 'order[complete_till]=desc&order[id]=desc']) {
+    await some(`ties of ${order}`, 'GET', `/api/v4/tasks?${tied}&${order}`, undefined, (body) =>
+      body?._embedded?.tasks.map((one: Json) => one.id),
+    )
+  }
+
+  /* The moments of a call: which of them its note has. */
+  const sentAt = now()
+  for (const [what, stamps] of [
+    ['its start only', { created_at: sentAt - 1000 }],
+    ['both moments', { created_at: sentAt - 1000, updated_at: sentAt - 500 }],
+    ['neither moment', {}],
+  ] as const) {
+    const reply = await ask('POST', '/api/v4/calls', [{ ...call, ...stamps, phone: '+375290000101' }])
+    const id: number = rows(reply, 'calls')[0]?.id
+    made.notes.push(name(`<call with ${what}>`, id))
+    const kept = (await ask('GET', `/api/v4/leads/notes/${id}`)).body
+    tell(`moments of a call with ${what}`, {
+      status: reply.status,
+      type: '',
+      body: {
+        start: kept.created_at === ('created_at' in stamps ? stamps.created_at : kept.created_at),
+        changed:
+          'updated_at' in stamps ? kept.updated_at === stamps.updated_at : Math.abs(kept.updated_at - sentAt) < 30,
+      },
+    })
+  }
+
+  /* A number stored without a plus, sent with one. */
+  await create('contacts', { name: 'LIB no plus', ...phone('80290000106') }, '<no plus>')
+  await Bun.sleep(2000)
+  await ring('with a plus where none is stored', [{ ...call, phone: '+80290000106' }])
+
+  /* Entities in the texts of tasks, results and what events tell of them. */
+  const marks = 'a & <b> "c" \'d\' &amp;'
+  const marked = await newTask('marked', { text: marks, complete_till: till2, entity_id: lead, entity_type: 'leads' })
+  await Bun.sleep(1100)
+  await ask('PATCH', `/api/v4/tasks/${marked}`, { is_completed: true, result: { text: marks } })
+  await taskOf('a task with marks', marked)
+  const notesOfMarks = await ask('POST', `${path}/notes`, [
+    { note_type: 'common', params: { text: marks } },
+    { note_type: 'service_message', params: { service: 'LIB', text: marks } },
+  ])
+  for (const one of rows(notesOfMarks, 'notes')) made.notes.push(one.id)
+  await Bun.sleep(3000)
+  const texts = (body: Json) =>
+    (body?._embedded?.events ?? [])
+      .flatMap((event: Json) => event.value_after.map((value: Json) => value.note?.text ?? value.task?.text))
+      .filter((value: unknown) => String(value).startsWith('a '))
+      .toSorted()
+  await some(
+    'marks in the events of a task',
+    'GET',
+    `/api/v4/events?filter[entity]=task&filter[entity_id][]=${marked}&with=note`,
+    undefined,
+    texts,
+  )
+  await some(
+    'marks in the events of its card',
+    'GET',
+    `/api/v4/events?filter[entity]=lead&filter[entity_id][]=${lead}&filter[type]=common_note_added,service_note_added&with=note`,
+    undefined,
+    texts,
+  )
+
   /* Events of what follows. */
   const update = (body: unknown) => ask('PATCH', path, body)
   await update({ status_id: s2 })
@@ -638,6 +744,17 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   )
   await some('an event', 'GET', `/api/v4/events/${one.id}`, undefined, (body) => [body?.type, body?.value_after])
   await some('a missing event', 'GET', '/api/v4/events/01aaaaaaaaaaaaaaaaaaaaaaaa', undefined, (body) => body)
+  for (const [what, range] of [
+    ['from nought to a second of old', 'filter[created_at][from]=0&filter[created_at][to]=100'],
+    ['from less than nought to it', 'filter[created_at][from]=-1&filter[created_at][to]=100'],
+    ['from less than nought to now', `filter[created_at][from]=-1&filter[created_at][to]=${now() + 100}`],
+  ]) {
+    await list(`events ${what}`, `filter[type]=sale_field_changed&${range}`)
+  }
+  await list(
+    'events to a name in another case',
+    'filter[type]=name_field_changed&filter[value_after][value]=lib renamed',
+  )
   await some('the types of events', 'GET', '/api/v4/events/types', undefined, (body) =>
     ['lead_added', 'lead_status_changed', `custom_field_${textField.id}_value_changed`].map((key) =>
       body?._embedded?.events_types.some((type: Json) => type.key === key),

@@ -1,37 +1,49 @@
 import { AmoError, isAmoError } from '../errors.ts'
+import { keyEnd } from '../key.ts'
 import type { Tokens } from '../transport.ts'
 import { deathOf, type KeyDeath, type KeyPair } from './keys.ts'
 
 /* ONE PAIR OF KEYS AMONG MANY PROGRAMS. An exchange kills the access key of everybody at once, so one of them exchanges and
    the others read what he has got.
 
-   A refresh key lives once, but amo gives a new pair for the same key again and again until the next one has been exchanged
-   itself. So nothing is lost with an answer that never came, or with a program that was stopped before it wrote the pair down:
-   whoever comes next exchanges the same key once more. */
+   A refresh key lives once, but for half an hour amo gives a new pair for the same key again, until the next one has been
+   exchanged itself. So nothing is lost with an answer that never came, or with a program that was stopped before it wrote the
+   pair down, when somebody exchanges the same key once more within that time. */
 
 export type StoredKeys = Pick<KeyPair, 'access_token' | 'refresh_token' | 'origin'>
 
-/** Where the pair lives: a row of the project's database. */
-export interface KeyStore {
+/** What is done to the pair while nobody else touches it. */
+export interface LockedKeys {
   /** The pair as it is at this moment, `null` when the integration is not installed (any more). */
   read: () => Promise<StoredKeys | null>
-  /** Does the work while nobody else does it for this pair, in no program: an advisory lock of Postgres, a lock of Redis. It
-   *  takes a second as a rule; when amo is silent a minute, and two when the account has moved besides. */
-  alone: <T>(work: () => Promise<T>) => Promise<T>
   save: (pair: KeyPair) => Promise<void>
-  /** The account lives at another address now. Written down before the key is exchanged there: afterwards the key of this row
-   *  tells nobody any more where the account is. */
+  /** The account lives at another address now. Written down for good at once, before the key is exchanged there: afterwards
+   *  the key of this row tells nobody any more where the account is. So no transaction around the whole. */
   move: (origin: string) => Promise<void>
   /** amo will not take the refresh key any more, only a new installation helps. */
   end: (why: KeyDeath) => Promise<void>
 }
 
+/** Where the pair lives: a row of the project's database. A whole example stands in docs/oauth.md. */
+export interface KeyStore {
+  read: LockedKeys['read']
+  /**
+   * Does the work while nobody else does it for this pair, in no program. It takes a second as a rule; when amo is silent a
+   * minute, and two when the account has moved besides. **A lock that holds a connection has to give `work` a row on that
+   * very connection**: ten of them that wait for an eleventh out of a pool of ten wait for ever.
+   */
+  alone: <T>(work: (row: LockedKeys) => Promise<T>) => Promise<T>
+}
+
 export interface OAuthTokens extends Tokens {
   /** The pair of a new installation takes the place of the former one. */
   install: (pair: KeyPair) => Promise<void>
-  /** Exchanges now, though the key is still good: for the nightly job, so that nobody meets a dead one by day. `null`: the
-   *  integration is not there any more, `end` was told why. */
-  refresh: () => Promise<string | null>
+  /**
+   * Exchanges now, though the key is still good: for the nightly job, so that nobody meets a dead one by day. With
+   * `ifExpiresWithin` (seconds) only a key that lives no longer than that, which is decided under the lock: two programs do
+   * not exchange one after the other. `null`: the integration is not there any more, `end` was told why.
+   */
+  refresh: (when?: { ifExpiresWithin?: number }) => Promise<string | null>
 }
 
 /** What `createOAuth` gives. */
@@ -58,7 +70,7 @@ const isAboutAddress = (error: unknown): boolean =>
   (isAmoError(error, 'unauthorized') && error.faults.length === 0)
 
 /** The exchange, and one more look before anybody is called removed: the common host of amo knows the key and the address. */
-async function exchange({ oauth, store }: TokensOptions, keys: StoredKeys): Promise<KeyPair> {
+async function exchange(oauth: Exchanger, row: LockedKeys, keys: StoredKeys): Promise<KeyPair> {
   try {
     return await oauth.refresh(keys.origin, keys.refresh_token)
   } catch (error) {
@@ -66,7 +78,7 @@ async function exchange({ oauth, store }: TokensOptions, keys: StoredKeys): Prom
     const origin = await oauth.addressOf(keys)
     if (origin === null) throw error
     if (origin === keys.origin) throw new AmoError('unavailable', { operation: EXCHANGE, reason: 'refused and known' })
-    await store.move(origin)
+    await row.move(origin)
     return oauth.refresh(origin, keys.refresh_token)
   }
 }
@@ -78,56 +90,71 @@ function forRequest(error: unknown): unknown {
   return new AmoError(error.kind === 'not_found' ? 'moved' : 'unauthorized', { operation: EXCHANGE, status, faults })
 }
 
-export function createTokens(options: TokensOptions): OAuthTokens {
-  const { store, writes = 'off' } = options
+const heldIn = ({ access_token, origin }: StoredKeys) => ({ key: access_token, origin })
 
-  const renew = (stale: string): Promise<string | null> =>
-    store.alone(async () => {
-      const keys = await store.read()
-      if (keys === null) return null
-      /* Whoever held the lock before us has exchanged it. */
-      if (keys.access_token !== stale) return keys.access_token
-      const outcome = await exchange(options, keys).catch((error: unknown) => {
+export function createTokens({ oauth, store, writes = 'off' }: TokensOptions): OAuthTokens {
+  /** `isDue` looks at the pair once more, under the lock: whoever held it before us may have exchanged it. */
+  const exchangeIf = (isDue: (accessKey: string) => boolean): Promise<StoredKeys | null> =>
+    store.alone(async (row) => {
+      const keys = await row.read()
+      if (keys === null || !isDue(keys.access_token)) return keys
+      const outcome = await exchange(oauth, row, keys).catch((error: unknown) => {
         const why = deathOf(error)
         if (why === null) throw forRequest(error)
         return why
       })
       /* A lock may have run out, and a new installation taken the place: what came of the old pair is nothing to it. */
-      const now = await store.read()
-      if (now?.refresh_token !== keys.refresh_token) return now?.access_token ?? null
+      const now = await row.read()
+      if (now?.refresh_token !== keys.refresh_token) return now
       if (typeof outcome === 'string') {
-        await store.end(outcome)
+        await row.end(outcome)
         return null
       }
-      await store.save(outcome)
-      return outcome.access_token
+      await row.save(outcome)
+      return outcome
     })
 
   return {
     async get() {
       const keys = await store.read()
       if (keys === null) throw new AmoError('unauthorized', { reason: 'no keys' })
-      return keys.access_token
+      return heldIn(keys)
     },
-    renew: (stale) => (writes === 'on' ? renew(stale) : null),
-    install: (pair) => store.alone(() => store.save(pair)),
-    async refresh() {
+    async renew(stale) {
+      if (writes === 'off') return null
+      const keys = await exchangeIf((key) => key === stale)
+      return keys && heldIn(keys)
+    },
+    async move(to) {
+      if (writes === 'off' || (await store.read())?.origin === to) return
+      await store.alone((row) => row.move(to))
+    },
+    install: (pair) => store.alone((row) => row.save(pair)),
+    async refresh({ ifExpiresWithin } = {}) {
       if (writes === 'off') throw new AmoError('writes_off', { operation: EXCHANGE })
-      const keys = await store.read()
-      return keys && renew(keys.access_token)
+      const known = await store.read()
+      const isDue = (key: string): boolean => {
+        if (ifExpiresWithin === undefined) return key === known?.access_token
+        /* A key that does not say when it ends is exchanged. */
+        return (keyEnd(key) ?? 0) - Date.now() / 1000 <= ifExpiresWithin
+      }
+      return known && ((await exchangeIf(isDue))?.access_token ?? null)
     },
   }
 }
 
 /** For one program and for tests. A restart forgets the pair, and with it the access to the account: keep it elsewhere. */
-export function createMemoryStore(pair: StoredKeys): KeyStore & { ended: KeyDeath | null } {
+export function createMemoryStore(pair: StoredKeys): KeyStore & LockedKeys & { ended: KeyDeath | null } {
   let keys: StoredKeys | null = pair
   let last: Promise<unknown> = Promise.resolve()
   return {
     ended: null,
     read: async () => keys,
     alone(work) {
-      const mine = last.then(work, work)
+      const mine = last.then(
+        () => work(this),
+        () => work(this),
+      )
       last = mine
       return mine
     },

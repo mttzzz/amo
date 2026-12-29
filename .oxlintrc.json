@@ -6,5 +6,61 @@
     /* amo's own names. */
     "no-underscore-dangle": ["error", { "allow": ["_embedded", "_links"] }]
   },
+  "overrides": [
+    {
+      "files": ["src/**"],
+      "excludeFiles": ["src/page/zod.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "zod",
+                "message": "It is #zod here: a web page gets src/page/zod.ts in its place, and the two do not mix"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      /* What a page can load runs in Chrome 109 and Safari 16.4: no Node, and nothing they lack. */
+      "files": ["src/**"],
+      "excludeFiles": [
+        "src/test/**",
+        "src/oauth/**",
+        "src/chats/**",
+        "src/walk/**",
+        "src/page/zod.ts"
+      ],
+      "rules": {
+        "no-restricted-globals": ["error", "Buffer", "Bun", "process"],
+        "no-restricted-properties": [
+          "error",
+          {
+            "property": "toSorted",
+            "message": "Newer than Chrome 109: sorted() of src/sorted.ts"
+          },
+          { "property": "toReversed", "message": "Newer than Chrome 109" },
+          { "property": "toSpliced", "message": "Newer than Chrome 109" },
+          { "property": "groupBy", "message": "Newer than Chrome 109" },
+          { "property": "withResolvers", "message": "Newer than Chrome 109" },
+          { "property": "toWellFormed", "message": "Newer than Chrome 109" },
+          { "property": "fromAsync", "message": "Newer than Chrome 109" },
+          {
+            "object": "AbortSignal",
+            "property": "any",
+            "message": "Newer than Chrome 109"
+          },
+          {
+            "object": "URL",
+            "property": "parse",
+            "message": "Newer than Chrome 109"
+          }
+        ]
+      }
+    }
+  ],
   "ignorePatterns": ["node_modules", ".tmp", ".lane", "**/*.md"]
 }

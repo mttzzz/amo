@@ -1,21 +1,21 @@
 // `@mttzzz/amo/walk`: reading a whole large account and keeping up with it, without a database. A walk gives items and a
-// cursor; whoever stores both in one transaction can stop at any moment and go on.
+// cursor; whoever stores every cursor he is given, in the order given, loses nothing, wherever he is stopped.
 
-import { z } from 'zod'
+import { z } from '#zod'
 
 import type { Priority } from '../budget.ts'
 import type { Amo } from '../client.ts'
-import { AmoError, isAmoError } from '../errors.ts'
+import { AmoError, type AmoErrorKind, isAmoError } from '../errors.ts'
 import { rangeQuery } from '../pages.ts'
 import { checked } from '../requests.ts'
-import { type Cursor, type Feed, OPERATION, readCursor } from './cursor.ts'
-import { firstWidth, idsListing, type ItemOf, type WalkWith } from './feeds.ts'
+import { type Cursor, type Feed, FOLLOWED, type Followed, OPERATION, readCursor } from './cursor.ts'
+import { familyOf, firstWidth, idsListing, type ItemOf, type WalkWith } from './feeds.ts'
 import { readSheet, type Rejected } from './page.ts'
-import { advance, type Context, type Step } from './step.ts'
+import { advance, type Context, type Outcome, type Step } from './step.ts'
 
-export type { Cursor, Feed } from './cursor.ts'
+export type { Cursor, Feed, Followed } from './cursor.ts'
 export type { ItemOf, WalkWith } from './feeds.ts'
-export { type FollowUps, FOLLOW_UP_TYPES, followUps, type NoteRemoval, type Removal } from './follow.ts'
+export { FOLLOW_UP_TYPES, type Gone } from './follow.ts'
 export type { Rejected } from './page.ts'
 export type { Step } from './step.ts'
 
@@ -25,18 +25,18 @@ export type Steps<F extends Feed> = F extends Feed ? Step<F> & { index: number }
 export interface WalkOptions {
   /** What amo adds to an element only when asked. */
   with?: WalkWith
-  /** Elements to a page: 250, and amo gives no more. */
+  /** Elements to a page: 250, which is the most amo gives, and no fewer than 5. */
   pageSize?: number
   /** Elements a window of time should hold: its pages are read by their numbers, and a deep one is slow. 2000. */
   windowItems?: number
   /** `low` by default: the walk gives way to whoever waits for an answer. */
   priority?: Priority
-  /** The clock, seconds. */
+  /** The clock, seconds. Only roughly right is enough for the passes of changes: they go by amo's. */
   now?: () => number
 }
 
 export interface LoadOptions {
-  /** Seconds, both ends included; the beginning of amo and now by default. */
+  /** Seconds, both ends included; the beginning of amo and now by default. Not for lists amo cannot filter by time. */
   from?: number
   to?: number
   /** `false`: from the beginning on. */
@@ -48,9 +48,14 @@ export interface LoadOptions {
 export interface ChangesOptions {
   /** All written before this second is known already; now by default. */
   since?: number
-  /** Each pass reads again so many seconds: amo shows some writes late, and clocks differ. 600. */
+  /** Each pass reads again so many seconds: amo shows some writes late. 600. */
   overlap?: number
   types?: readonly string[]
+  /**
+   * Of `events`: the feeds whose copies they keep right. After an event, what no list tells is asked of amo and given as
+   * steps of these feeds: all of them by default, `false` for none.
+   */
+  follow?: readonly Followed[] | false
 }
 
 export interface RunOptions {
@@ -75,78 +80,88 @@ export interface Walk {
   step: <F extends Feed>(cursor: Cursor<F>, options?: { signal?: AbortSignal }) => Promise<Step<F>>
   /**
    * Steps of several cursors until each pass is over, in turns; several of one feed, over different ranges, run side by
-   * side too. An item may come twice; none is missed, but for what docs/walk.md tells of one crowded second. What closes
-   * the account (`limited`, `blocked`, `not_paid`…) and the signal end it, after what was under way has been given; a
-   * feed that fails by itself leaves the others going, and its error is thrown at the end.
+   * side too. An item may come twice; none is missed, but for what docs/walk.md tells. A feed that fails by itself gives a
+   * step with its `failure` and leaves the others going. What closes the account (`limited`, `blocked`, `not_paid`,
+   * `unauthorized`, `moved`) and the signal end the run, after what was under way has been given.
    */
   run: <F extends Feed>(cursors: readonly Cursor<F>[], options?: RunOptions) => AsyncGenerator<Steps<F>, void, void>
-  /** By ids, 250 a request: what a list never tells is who is gone. */
+  /** By ids, a request at a time: what comes, and who is not there. For a reconciliation of what a copy holds. */
   byIds: <F extends Exclude<Feed, 'notes:customers'>>(
     feed: F,
     ids: readonly (number | string)[],
     options?: { signal?: AbortSignal },
-  ) => Promise<Found<F>>
+  ) => AsyncGenerator<Found<F>, void, void>
 }
 
 /* The beginning of 2009: amo is not older. Nought as the first second of tasks finds nothing. */
 const BEGINNING = 1_230_768_000
 const OVERLAP = 600
-const IDS_AT_ONCE = 250
+/* Ids to a request: 250, but of incoming requests and events they are long words, and an address has its limit. */
+const LONG_IDS_AT_ONCE: Partial<Record<Feed, number>> = { unsorted: 50, events: 100 }
 /* Questions in a row that amo has left without an answer before a feed is given up. */
 const MOST_FAILURES = 8
+const MIN_PAGE = 5
+const OF_ACCOUNT: ReadonlySet<AmoErrorKind> = new Set(['unauthorized', 'moved', 'blocked', 'not_paid', 'limited'])
 
 const typesShape = z.array(z.string().min(1)).min(1).readonly().optional()
+const followShape = z.array(z.enum(FOLLOWED)).readonly()
+
+function refuse(path: string, code: string): never {
+  throw new AmoError('invalid', { operation: OPERATION, faults: [{ path, code }] })
+}
+
+function whole(path: string, value: number, least: number, most = Number.MAX_SAFE_INTEGER): void {
+  if (!Number.isSafeInteger(value) || value < least || value > most) refuse(path, 'out_of_range')
+}
 
 function begin<F extends Feed>(
   feed: F,
   types: readonly string[] | undefined,
-  rest: Pick<Cursor<F>, 'mode' | 'left' | 'newest' | 'since' | 'overlap'>,
+  rest: Pick<Cursor<F>, 'mode' | 'left' | 'newest' | 'since' | 'overlap' | 'follow'>,
 ): Cursor<F> {
   const wanted = checked(OPERATION, typesShape, types)
-  if (wanted && feed !== 'events' && !feed.startsWith('notes:')) {
-    throw new AmoError('invalid', { operation: OPERATION, faults: [{ path: 'types', code: 'not_of_feed' }] })
-  }
+  if (wanted && feed !== 'events' && !feed.startsWith('notes:')) refuse('types', 'not_of_feed')
   const width = firstWidth(feed)
   return readCursor({ v: 1, feed, ...rest, width, window: null, ...(wanted && { types: [...wanted] }) })
 }
 
 export function createWalk(amo: Amo, options: WalkOptions = {}): Walk {
-  const { windowItems = 2000, priority = 'low', now = () => Math.floor(Date.now() / 1000), with: withs = {} } = options
-  /* amo gives no more, and the places in a list are counted by what it gives. */
-  const pageSize = Math.min(options.pageSize ?? 250, 250)
+  const { priority = 'low', now = () => Math.floor(Date.now() / 1000), with: withs = {} } = options
+  const { pageSize = 250, windowItems = 2000 } = options
+  whole('pageSize', pageSize, MIN_PAGE, 250)
+  whole('windowItems', windowItems, 1)
 
   function context(signal: AbortSignal | undefined, attempts: number): Context {
     const signals = [signal, amo.transport.signal].filter((one) => one !== undefined)
-    const client = amo.with({
+    const { transport } = amo.with({
       priority,
       attempts,
       ...(signals.length > 0 && { signal: AbortSignal.any(signals) }),
     })
-    const { transport, directory } = client
-    return { transport, directory, now, size: pageSize, windowItems, with: withs }
+    return { transport, now, size: pageSize, windowItems, with: withs }
   }
 
   async function* run<F extends Feed>(
     cursors: readonly Cursor<F>[],
     { signal, parallel = 3 }: RunOptions = {},
   ): AsyncGenerator<Steps<F>, void, void> {
+    whole('parallel', parallel, 1)
     const stop = new AbortController()
     const ctx = context(AbortSignal.any(signal ? [stop.signal, signal] : [stop.signal]), 1)
     interface Lane {
-      cursor: Cursor<F>
+      cursor: Cursor
       index: number
       fails: number
     }
-    type Answer = { lane: Lane; step: Step<F> } | { lane: Lane; error: unknown }
+    type Answer = { lane: Lane; step: Outcome } | { lane: Lane; error: unknown }
     const waiting: Lane[] = cursors
-      .map((cursor, index) => ({ cursor: readCursor(cursor), index, fails: 0 }))
-      .filter(({ cursor }) => cursor.mode === 'changes' || cursor.left !== null)
+      .map((cursor, index) => ({ cursor: readCursor<Feed>(cursor, `cursors.${index}`), index, fails: 0 }))
+      .filter(({ cursor }) => cursor.mode === 'changes' || cursor.left !== null || cursor.todo !== undefined)
     const asked = new Map<Lane, Promise<Answer>>()
-    const dropped: unknown[] = []
     let halt: { error: unknown } | undefined
     try {
       for (;;) {
-        const atOnce = halt ? 0 : Math.max(1, parallel)
+        const atOnce = halt ? 0 : parallel
         while (asked.size < atOnce) {
           const lane = waiting.shift()
           if (!lane) break
@@ -162,33 +177,37 @@ export function createWalk(amo: Amo, options: WalkOptions = {}): Walk {
         // oxlint-disable-next-line no-await-in-loop -- whichever answers first is given first
         const answer = await Promise.race(asked.values())
         asked.delete(answer.lane)
+        const { index, cursor } = answer.lane
         if ('error' in answer) {
-          /* These are of the feed: its filter, its list, a module the account has not. The others are of the account. */
-          if (isAmoError(answer.error, 'unavailable', 'switched_off', 'forbidden', 'invalid', 'not_found')) {
-            dropped.push(answer.error)
-          } else halt ??= { error: answer.error }
+          const { error } = answer
+          /* What closes the account, and what is no word of amo at all, ends the run; the rest is this feed's own. */
+          if (!isAmoError(error) || OF_ACCOUNT.has(error.kind)) halt ??= { error }
+          else {
+            const nothing = { items: [], rejected: [], gone: [] }
+            const failed: Outcome = { feed: cursor.feed, ...nothing, cursor, done: false, failure: error }
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see below
+            yield { ...failed, index } as unknown as Steps<F>
+          }
           continue
         }
-        const { lane, step } = answer
-        const fails = step.failure ? lane.fails + 1 : 0
-        /* The items of `step` are of the feed of `step`: TypeScript cannot say that of a generic feed. */
+        const { step } = answer
+        const fails = step.failure ? answer.lane.fails + 1 : 0
+        /* The items of a step are of the feed of that step: TypeScript cannot say so of a generic feed. */
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see above
-        yield { ...step, index: lane.index } as unknown as Steps<F>
-        if (fails >= MOST_FAILURES) dropped.push(step.failure)
-        else if (!step.done) waiting.push({ cursor: step.cursor, index: lane.index, fails })
+        yield { ...step, index } as unknown as Steps<F>
+        if (!step.done && fails < MOST_FAILURES) waiting.push({ cursor: step.cursor, index, fails })
       }
     } finally {
       stop.abort()
     }
     if (halt) throw halt.error
-    if (dropped.length > 0) throw dropped[0]
   }
 
-  async function byIds<F extends Exclude<Feed, 'notes:customers'>>(
+  async function* byIds<F extends Exclude<Feed, 'notes:customers'>>(
     feed: F,
     ids: readonly (number | string)[],
     { signal }: { signal?: AbortSignal } = {},
-  ): Promise<Found<F>> {
+  ): AsyncGenerator<Found<F>, void, void> {
     const { transport } = context(signal, 4)
     const isByText = feed === 'events' || feed === 'unsorted'
     const wanted = [...new Set(ids)]
@@ -197,16 +216,12 @@ export function createWalk(amo: Amo, options: WalkOptions = {}): Walk {
         ? typeof one !== 'string' || one === ''
         : typeof one !== 'number' || !Number.isSafeInteger(one) || one < 1,
     )
-    if (wrong !== -1) {
-      throw new AmoError('invalid', { operation: OPERATION, faults: [{ path: `ids.${wrong}`, code: 'wrong_kind' }] })
-    }
-    const items: ItemOf<F>[] = []
-    const rejected: Rejected[] = []
-    const missing: (number | string)[] = []
+    if (wrong !== -1) refuse(`ids.${wrong}`, 'wrong_kind')
+    const atOnce = LONG_IDS_AT_ONCE[feed] ?? 250
 
-    async function ask(chunk: (number | string)[]): Promise<(number | string)[]> {
+    async function ask(chunk: (number | string)[], found: Found<F>): Promise<(number | string)[]> {
       const listing = idsListing(feed, chunk, withs)
-      const sheet = await readSheet(transport, listing, IDS_AT_ONCE, 1)
+      const sheet = await readSheet(transport, listing, atOnce, 1)
       const asked = new Set(chunk)
       /* One that was not asked for, and amo has not looked at the ids: whoever is not on the page would pass for gone. */
       if (sheet.ids.some((one) => one !== undefined && !asked.has(one))) {
@@ -214,34 +229,51 @@ export function createWalk(amo: Amo, options: WalkOptions = {}): Walk {
         throw new AmoError('unavailable', { operation: listing.operation, faults })
       }
       const given = new Set(sheet.ids)
-      items.push(...sheet.items)
-      rejected.push(...sheet.rejected)
+      found.items.push(...sheet.items)
+      found.rejected.push(...sheet.rejected)
       return chunk.filter((one) => !given.has(one))
     }
 
-    for (let from = 0; from < wanted.length; from += IDS_AT_ONCE) {
+    for (let from = 0; from < wanted.length; from += atOnce) {
+      const found: Found<F> = { items: [], rejected: [], missing: [] }
       // oxlint-disable-next-line no-await-in-loop -- one question at a time, as a walk asks
-      const gone = await ask(wanted.slice(from, from + IDS_AT_ONCE))
+      const gone = await ask(wanted.slice(from, from + atOnce), found)
       /* A page may come a little short: whoever it has left out is asked for once more. */
       // oxlint-disable-next-line no-await-in-loop -- of this same chunk
-      if (gone.length > 0) missing.push(...(await ask(gone)))
+      if (gone.length > 0) found.missing = await ask(gone, found)
+      yield found
     }
-    return { items, rejected, missing }
   }
 
   return {
-    load(feed, { from = BEGINNING, to, newest = true, types } = {}) {
+    load(feed, { from, to, newest, types } = {}) {
+      /* amo filters none of these by time: a range would be taken and not obeyed. */
+      if (familyOf(feed) === 'whole') {
+        const given = Object.entries({ from, to, newest }).find(([, value]) => value !== undefined)
+        if (given) refuse(given[0], 'not_of_feed')
+      }
       rangeQuery(OPERATION, 'updated_at', { from, to })
-      const until = to ?? now()
-      const first = Math.max(2, from)
+      const present = now()
+      const until = to ?? present
+      if (from !== undefined && from > until) refuse('from', 'after_to')
+      const first = Math.max(2, from ?? BEGINNING)
       const left = first <= until ? { from: first, to: until } : null
-      return begin(feed, types, { mode: 'load', left, newest, since: until, overlap: 0 })
+      const since = Math.min(until, present)
+      return begin(feed, types, { mode: 'load', left, newest: newest ?? true, since, overlap: 0 })
     },
-    changes(feed, { since = now(), overlap = OVERLAP, types } = {}) {
+    changes(feed, { since = now(), overlap = OVERLAP, types, follow } = {}) {
       rangeQuery(OPERATION, 'updated_at', { from: since })
-      return begin(feed, types, { mode: 'changes', left: null, newest: false, since, overlap })
+      whole('overlap', overlap, 0)
+      if (follow !== undefined && feed !== 'events') refuse('follow', 'not_of_feed')
+      const feeds = feed === 'events' && follow !== false ? checked(OPERATION, followShape, follow ?? FOLLOWED) : []
+      const rest = { mode: 'changes' as const, left: null, newest: false, since, overlap }
+      return begin(feed, types, { ...rest, ...(feeds.length > 0 && { follow: [...feeds] }) })
     },
-    step: (cursor, { signal } = {}) => advance(context(signal, 1), cursor),
+    async step<F extends Feed>(cursor: Cursor<F>, { signal }: { signal?: AbortSignal } = {}) {
+      const step = await advance(context(signal, 1), cursor)
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- as in `run`
+      return step as unknown as Step<F>
+    },
     run,
     byIds,
   }

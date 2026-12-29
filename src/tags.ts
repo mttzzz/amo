@@ -1,10 +1,11 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { AmoError } from './errors.ts'
 import type { WriteOptions } from './fields.ts'
 import { Draft, NAME_LIMIT } from './inputs.ts'
 import { type Page, pagesOf } from './pages.ts'
 import { checked, writeMany } from './requests.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* THE TAGS OF AN ACCOUNT. Deals and buyers have their own, **contacts and companies share one list**. A tag is put on a card
@@ -40,11 +41,11 @@ export const TAG_COLORS = [
 ] as const
 export type TagColor = (typeof TAG_COLORS)[number]
 
-const tagShape = z.looseObject({
+const tagShape = softObject({
   id: z.int().positive(),
   name: z.string(),
   /** Only of the tags of deals. */
-  color: z.string().nullish(),
+  color: extra(z.string().nullable()),
 })
 export type Tag = z.infer<typeof tagShape>
 

@@ -2,15 +2,16 @@
 
 import type { IncomingHttpHeaders } from 'node:http'
 
+import { parseForm } from '../form.ts'
 import { refusedSignature } from './amojo.ts'
 import { refusedScope } from './drive.ts'
-import { parseForm } from './form.ts'
 import { refusedSession } from './private-chats.ts'
 import { htmlPage, problem, type Ctx, type Reply } from './reply.ts'
 import { checkPattern, covers, findRoute, isDocumented, withoutSlash, type TrapOn } from './routes.ts'
 import { createSignIn, isSignIn, type SignIn, type SignInSettings } from './sign-in.ts'
 import { TRAPS, type Trap, type TrapName, type TrapSettings } from './traps.ts'
 import type { World } from './types.ts'
+import { type Change, changesBetween, looksOf } from './watch.ts'
 import { createWorld, type Seed } from './world.ts'
 
 export interface AccountOptions extends Seed {
@@ -55,6 +56,8 @@ export interface Account {
   readonly signIn: SignIn
   /** Makes amo misbehave. The answer takes the trap away. */
   trap: (name: TrapName, options?: TrapOptions) => () => void
+  /** Hears what each request has changed, in order, when its answer is ready. The answer of `onChange` ends it. */
+  onChange: (hear: (change: Change) => void) => () => void
   /** Another account in its place, the first one when nothing is said: no traps, no keys, no requests seen. */
   reset: (seed?: Seed) => void
 }
@@ -119,6 +122,7 @@ export function createAccount(options: AccountOptions = {}): AccountInside {
   let signIn = createSignIn(integration, world)
   const requests: SeenRequest[] = []
   const traps: Armed[] = []
+  const listeners = new Set<(change: Change) => void>()
   let pending: (() => void)[] = []
   let answered: number[] = []
   let keys: string[] | undefined
@@ -159,6 +163,8 @@ export function createAccount(options: AccountOptions = {}): AccountInside {
       if (/^\/(?:ajax|private)\//.test(path)) {
         if (headers['x-requested-with'] !== 'XMLHttpRequest') return htmlPage(403)
         if (!known) return htmlPage(401)
+        const token = signIn.disposable(method, path, key !== undefined)
+        if (token) return token
         return found ? found.route.handler(ctx) : htmlPage(404)
       }
       // amo's chat host takes the token of a session, and pictures of people are for whoever has the address.
@@ -170,7 +176,8 @@ export function createAccount(options: AccountOptions = {}): AccountInside {
         return refusedSignature(world, method, url.pathname, headers, raw) ?? found?.route.handler(ctx) ?? htmlPage(404)
       // Drive: the addresses of upload parts and the links of files are their own permission.
       if (/^\/(?:upload|download|storage)\//.test(path)) return found ? found.route.handler(ctx) : htmlPage(404)
-      const refused = refusedScope(path, known ? key : undefined)
+      const token = headers['x-auth-token']
+      const refused = refusedScope(ctx, method, typeof token === 'string' ? token : undefined, known ? key : undefined)
       if (refused) return refused
       if (!known) return problem(401, 'Invalid user name or password')
       if (!found && isDocumented(method, path)) {
@@ -213,10 +220,17 @@ export function createAccount(options: AccountOptions = {}): AccountInside {
 
     const due = pending
     pending = []
+    /* A write accepted earlier may be done now, whatever this request is. */
+    const before = listeners.size > 0 && (method !== 'GET' || due.length > 0) ? looksOf(world) : undefined
     try {
       const reply = answer(entry, url, headers, garbled, raw)
       for (const work of due) work()
-      return { entry, reply }
+      if (before)
+        for (const change of changesBetween(before, looksOf(world), seconds()))
+          for (const hear of listeners) hear(change)
+      /* The clock of the account, not of the machine: a client may set its own by it. */
+      const date = new Date(seconds() * 1000).toUTCString()
+      return { entry, reply: { ...reply, headers: { date, ...reply.headers } } }
     } catch (error) {
       // A fault of the test server itself must be seen, not read as a fault of amo.
       console.error(error)
@@ -241,12 +255,15 @@ export function createAccount(options: AccountOptions = {}): AccountInside {
     receive,
     knows: (method, url) =>
       isSignIn(method, url.pathname) || findRoute(method, withoutSlash(url.pathname)) !== undefined,
+    onChange(hear) {
+      listeners.add(hear)
+      return () => void listeners.delete(hear)
+    },
     reset(seed = first) {
       world = createWorld(seed, seconds())
       signIn = createSignIn(integration, world)
       requests.length = 0
       traps.length = 0
-      pending = []
       answered = []
       keys = undefined
     },

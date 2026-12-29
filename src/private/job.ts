@@ -1,9 +1,9 @@
-import { setTimeout as sleep } from 'node:timers/promises'
-
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import { AmoError } from '../errors.ts'
+import { softObject } from '../shapes/soft.ts'
+import { sleep } from '../time.ts'
 import type { Transport } from '../transport.ts'
 import { idShape } from './shapes.ts'
 
@@ -29,7 +29,7 @@ const statusShape = z.object({
     multiactions: z.object({
       status: z.object({
         /* An id amo does not know: `{ code: 204 }`, and no `data`. */
-        errors: z.array(z.looseObject({ code: z.union([z.int(), z.string()]) })).optional(),
+        errors: z.array(softObject({ code: z.union([z.int(), z.string()]) })).optional(),
         data: z
           .array(
             z.object({
@@ -88,13 +88,7 @@ export async function awaitJob(transport: Transport, jobId: number, options: Wai
       const faults = [{ path: 'job_id', code: status ? 'still_running' : 'unknown_job' }]
       throw new AmoError('unknown_outcome', { operation: STATUS, faults })
     }
-    try {
-      // oxlint-disable-next-line no-await-in-loop -- the pause between two questions
-      await sleep(pause, undefined, { signal })
-    } catch (error) {
-      /* His own reason and not the timer's. */
-      signal?.throwIfAborted()
-      throw error
-    }
+    // oxlint-disable-next-line no-await-in-loop -- the pause between two questions
+    await sleep(pause, signal)
   }
 }

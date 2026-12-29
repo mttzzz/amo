@@ -68,6 +68,19 @@ test('a row that leaves the second between two pages takes no other with it', as
   expect(new Set(ids).size).toBe(700)
 })
 
+test('an old list takes one person or several', async () => {
+  const { server, own } = await start({
+    users: [{ id: 1 }, { id: 2 }, { id: 3 }],
+    leads: [1, 2, 3].map((id) => ({ id, responsible_user_id: id, updated_at: T + id })),
+  })
+  expect(await walk(own.old.pages('leads', { responsible_user_id: 2 }))).toEqual([2])
+  expect(await walk(own.old.pages('leads', { responsible_user_id: [3, 1] }))).toEqual([1, 3])
+  expect(server.requests.at(-1)!.query.filter(([name]) => name === 'responsible_user_id[]')).toEqual([
+    ['responsible_user_id[]', '3'],
+    ['responsible_user_id[]', '1'],
+  ])
+})
+
 test('only what has changed since a moment comes, and a filter that takes nobody asks nothing', async () => {
   const { server, own } = await start(leads(3, (index) => T + index))
   expect(await walk(own.old.pages('leads', { modifiedSince: T + 1 }))).toEqual([2, 3])

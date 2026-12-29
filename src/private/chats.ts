@@ -1,9 +1,10 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import { AmoError, isAmoError } from '../errors.ts'
 import type { Page } from '../pages.ts'
 import { checked, checkId } from '../requests.ts'
+import { extra, softObject } from '../shapes/soft.ts'
 import type { Transport } from '../transport.ts'
 import { hostOf } from './hosts.ts'
 
@@ -26,19 +27,19 @@ export interface ChatSession {
   user: { id: string; name: string }
 }
 
-const messageShape = z.looseObject({
+const messageShape = softObject({
   id: z.string().min(1),
   created_at: z.int(),
-  msec_created_at: z.number().optional(),
-  author: z.looseObject({
+  msec_created_at: extra(z.number()),
+  author: softObject({
     id: z.string(),
     /** `amocrm`: a manager; otherwise the messenger a client writes from. */
     origin: z.string().nullish(),
     name: z.string().nullish(),
   }),
-  message: z.looseObject({ type: z.string(), text: z.string().nullish(), media: z.string().nullish() }),
+  message: softObject({ type: z.string(), text: z.string().nullish(), media: z.string().nullish() }),
   /** The talk it belongs to. */
-  dialog: z.looseObject({ id: z.int() }).nullish(),
+  dialog: softObject({ id: z.int() }).nullish(),
 })
 export type ChatHistoryMessage = z.infer<typeof messageShape>
 
@@ -58,12 +59,13 @@ const sessionShape = z.object({
       session: z.object({
         access_token: z.string().min(1),
         expired_at: z.int(),
-        user: z.looseObject({ id: z.string(), name: z.string() }),
+        user: softObject({ id: z.string(), name: z.string() }),
       }),
     }),
   }),
 })
-const sentShape = z.object({ response: z.looseObject({ status: z.union([z.boolean(), z.string(), z.number()]) }) })
+/* The only word of success that is known. */
+const sentShape = z.object({ response: softObject({ status: z.unknown() }) })
 const limitShape = z.strictObject({ limit: z.int().positive().max(200).optional() })
 
 export function createPageChats(transport: Transport): PageChats {
@@ -116,8 +118,11 @@ export function createPageChats(transport: Transport): PageChats {
       const answer = await host.send(HISTORY, { path, query: { offset, limit } })
       return answer.body === null ? [] : readBody(z.array(z.unknown()), HISTORY, answer)
     } catch (error) {
-      if (!isSecond && isAmoError(error, 'unauthorized')) return page(chatId, offset, limit, true)
-      throw error
+      if (!isAmoError(error, 'unauthorized')) throw error
+      if (!isSecond) return page(chatId, offset, limit, true)
+      /* The token of the chats is refused, not the key of the account. */
+      const faults = [{ path: 'token', code: 'refused' }]
+      throw new AmoError('forbidden', { operation: HISTORY, status: 401, faults })
     }
   }
 
@@ -141,6 +146,8 @@ export function createPageChats(transport: Transport): PageChats {
            that passes over `offset`: it would be read for ever. */
         const fresh = items.filter((message) => !before.has(message.id))
         if (fresh.length === 0) {
+          /* A short page is the end, whatever it repeats. */
+          if (elements.length < limit) return
           throw new AmoError('unavailable', { operation: HISTORY, faults: [{ path: '', code: 'same_page' }] })
         }
         before = new Set(items.map((message) => message.id))
@@ -154,7 +161,7 @@ export function createPageChats(transport: Transport): PageChats {
       if (leadIds.length === 0) return
       const body = { message, entity: { type: 2, parties: { id: [...new Set(leadIds)] } } }
       const answer = await transport.send(SEND, { body })
-      if (!readBody(sentShape, SEND, answer).response.status) {
+      if (readBody(sentShape, SEND, answer).response.status !== true) {
         throw new AmoError('invalid', {
           operation: SEND,
           status: answer.status,

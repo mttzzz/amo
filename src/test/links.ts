@@ -167,6 +167,19 @@ function changed(ctx: Ctx, type: 'entity_linked' | 'entity_unlinked', source: Re
   }
 }
 
+/* A tie with an element of a list, unlike one between cards, moves the card's `updated_at`. The card's event names the
+   element with `type: false`, the element's own event names the card. */
+function changedElement(ctx: Ctx, type: 'entity_linked' | 'entity_unlinked', source: Ref, element: number): void {
+  const tell = (entity: Parameters<typeof emit>[2], other: { type: string | false; id: number }) => {
+    const values = [{ link: { entity: other } }]
+    emit(ctx.world, type, entity, ctx.now, type === 'entity_linked' ? { after: values } : { before: values })
+  }
+  tell(source, { type: false, id: element })
+  tell({ type: 'catalog_elements', id: element }, { type: ONE[source.type].toLowerCase(), id: source.id })
+  const card = ctx.world[source.type].get(source.id)
+  if (card) card.updated_at = ctx.now
+}
+
 /** Ties one thing, and tells how amo shows it in the answer; `undefined`: amo cannot, and says so of the whole. */
 function make(ctx: Ctx, { source, to, id, metadata }: Tie): Shown | undefined {
   if (!exists(ctx.world, source)) return undefined
@@ -181,11 +194,14 @@ function make(ctx: Ctx, { source, to, id, metadata }: Tie): Shown | undefined {
   if (to !== 'catalog_elements') return undefined
   const element = ctx.world.catalogElements.get(id)
   if (!element || element.catalog_id !== metadata.catalog_id) return undefined
-  const quantity = metadata.quantity === undefined ? undefined : Number(metadata.quantity)
+  /* A link that names no quantity has one, a link that was there too. */
+  const quantity = Number(metadata.quantity ?? 1)
   const price_id = typeof metadata.price_id === 'number' ? metadata.price_id : undefined
+  const before = ctx.world.elementLinks.length
   ctx.world.elementLinks = ctx.world.elementLinks.filter(
     (one) => !(one.entity_type === source.type && one.entity_id === source.id && one.element_id === id),
   )
+  if (ctx.world.elementLinks.length === before) changedElement(ctx, 'entity_linked', source, id)
   ctx.world.elementLinks.push({
     entity_type: source.type,
     entity_id: source.id,
@@ -195,7 +211,7 @@ function make(ctx: Ctx, { source, to, id, metadata }: Tie): Shown | undefined {
     price_id,
   })
   // The answer to a link cuts the fraction off; what is kept has it.
-  const shown = quantity === undefined ? undefined : Math.trunc(quantity)
+  const shown = Math.trunc(quantity)
   return {
     to_entity_id: id,
     to_entity_type: to,
@@ -234,6 +250,7 @@ export function removeLinks(ctx: Ctx): Reply {
       if (exists(ctx.world, { type: to, id }) && removeLink(ctx.world, source, { type: to, id }))
         changed(ctx, 'entity_unlinked', source, { type: to, id })
     } else {
+      const before = ctx.world.elementLinks.length
       ctx.world.elementLinks = ctx.world.elementLinks.filter(
         (one) =>
           !(
@@ -243,6 +260,7 @@ export function removeLinks(ctx: Ctx): Reply {
             one.catalog_id === metadata.catalog_id
           ),
       )
+      if (ctx.world.elementLinks.length < before) changedElement(ctx, 'entity_unlinked', source, id)
     }
   }
   return NO_CONTENT

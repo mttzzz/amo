@@ -4,12 +4,13 @@
 
 import { randomBytes } from 'node:crypto'
 
+import { ONE } from './cards.ts'
 import { started, startJob } from './private-jobs.ts'
 import { answer, at, listOf } from './private-reply.ts'
 import { htmlPage, type Ctx, type Reply } from './reply.ts'
-import type { Card, CustomField, CustomFieldValue, EntityType, FieldValue, Lead, World } from './types.ts'
+import type { Card, CustomField, CustomFieldValue, EntityType, FieldValue, Lead, Note, World } from './types.ts'
 import { zoneOffset } from './values.ts'
-import { addLink, CLOSED_STATUSES, exists, linksOf, type Ref } from './world.ts'
+import { addLink, CLOSED_STATUSES, emit, exists, linksOf, type Ref } from './world.ts'
 
 const live = (world: World, type: EntityType): Card[] => [...world[type].values()].filter((card) => !card.is_deleted)
 
@@ -108,6 +109,18 @@ function offered(world: World, { field_type, values }: CustomFieldValue): unknow
   return [{ value: String(first!.value) }]
 }
 
+/* A moment of creation as `info` writes it, `2026-12-31 17:30:00` of the account's clock, and back. */
+function stamp(world: World, seconds: number): string {
+  const zone = world.account.datetime_settings.timezone!
+  const wall = new Date(seconds * 1000 + zoneOffset(seconds * 1000, zone)).toISOString()
+  return `${wall.slice(0, 10)} ${wall.slice(11, 19)}`
+}
+
+function unstamp(world: World, text: string): number {
+  const wall = Date.parse(`${text.replace(' ', 'T')}Z`)
+  return (wall - zoneOffset(wall, world.account.datetime_settings.timezone!)) / 1000
+}
+
 interface Compared {
   controls: Record<string, { name: string; object: string }>
   compare_values: Record<string, Record<number, { values: unknown; settings: never[] }>>
@@ -126,7 +139,7 @@ function compared(world: World, type: EntityType, cards: Card[]): Compared {
       put(key, card, object, `result_element[${key}]`, [{ value }])
     one('NAME', 'radio', escaped(card.name))
     one('MAIN_USER_ID', 'text', String(card.responsible_user_id))
-    one('DATE_CREATE', type === 'leads' ? 'radio' : 'text', written(world, card.created_at).minute)
+    one('DATE_CREATE', type === 'leads' ? 'radio' : 'text', stamp(world, card.created_at))
     if (type === 'leads') {
       const lead = card as Lead
       one('PRICE', 'radio', `${lead.price} ₽`)
@@ -219,9 +232,25 @@ interface Before {
   links: World['links']
   elements: World['elementLinks']
   tasks: World['tasks'] extends Map<number, infer T> ? T[] : never
-  notes: [number, number][]
+  /** Of the cards that go. */
+  notes: Note[]
   made: number[]
+  madeNotes: number[]
   undone?: boolean
+}
+
+const singular = (type: EntityType): string => ONE[type].toLowerCase()
+
+/* A tie made or undone is told on both its sides. */
+function tellTie(world: World, type: 'entity_linked' | 'entity_unlinked', link: World['links'][number], now: number) {
+  const ends: [Ref, Ref] = [
+    { type: link.entity_type, id: link.entity_id },
+    { type: link.to_entity_type, id: link.to_entity_id },
+  ]
+  for (const [side, other] of [ends, [ends[1], ends[0]] as const]) {
+    const values = [{ link: { entity: { type: singular(other.type), id: other.id } } }]
+    emit(world, type, side, now, type === 'entity_linked' ? { after: values } : { before: values })
+  }
 }
 
 const merges = new WeakMap<World, Map<string, Before>>()
@@ -243,8 +272,11 @@ function join(ctx: Ctx, type: EntityType, ids: number[], form: unknown): void {
     links: structuredClone(world.links.filter(touches)),
     elements: structuredClone(world.elementLinks.filter(mine)),
     tasks: structuredClone([...world.tasks.values()].filter(mine as never)),
-    notes: [...world.notes.values()].filter(mine as never).map((note) => [note.id, note.entity_id]),
+    notes: structuredClone(
+      [...world.notes.values()].filter((note) => mine(note as never) && note.entity_id !== survivor),
+    ),
     made: [],
+    madeNotes: [],
   }
   const hash = randomBytes(20).toString('hex')
   const known = merges.get(world) ?? new Map<string, Before>()
@@ -273,6 +305,8 @@ function join(ctx: Ctx, type: EntityType, ids: number[], form: unknown): void {
   card.name = typeof title === 'string' ? title : type === 'leads' ? `Сделка #${survivor}` : ''
   card.responsible_user_id = Number(at(form, 'MAIN_USER_ID') ?? world.account.current_user_id)
   card.updated_at = now
+  const born = at(form, 'DATE_CREATE')
+  if (typeof born === 'string') card.created_at = unstamp(world, born)
   const tags = named('TAGS')
   const everyTag = cards.flatMap((one) => one._embedded.tags)
   card._embedded.tags = tags.flatMap((id) => everyTag.find((tag) => tag.id === id) ?? [])
@@ -296,9 +330,17 @@ function join(ctx: Ctx, type: EntityType, ids: number[], form: unknown): void {
   })
   card.custom_fields_values = values.length > 0 ? values : null
 
-  /* Products of the cards that go are lost, notes and files move, tasks are made anew under other ids. */
+  /* Products of the cards that go are lost, files move, tasks are made anew under other ids, and so are notes: copies
+     with their old times, which no event names. */
   world.elementLinks = world.elementLinks.filter((tie) => !mine(tie) || tie.entity_id === survivor)
-  for (const note of world.notes.values()) if (mine(note)) note.entity_id = survivor
+  for (const note of before.notes) {
+    world.notes.delete(note.id)
+    world.lastId += 1
+    before.madeNotes.push(world.lastId)
+    world.notes.set(world.lastId, { ...structuredClone(note), id: world.lastId, entity_id: survivor })
+    if (note.note_type !== 'common') continue
+    emit(world, 'common_note_deleted', { type, id: note.entity_id }, now, { after: [{ note: { id: note.id } }] })
+  }
   for (const tie of world.drive.ties) if (tie.entity === type && ids.includes(tie.entity_id)) tie.entity_id = survivor
   /* A copy: the loop adds to the map it walks. */
   for (const task of Array.from(world.tasks.values())) {
@@ -306,9 +348,23 @@ function join(ctx: Ctx, type: EntityType, ids: number[], form: unknown): void {
     world.tasks.delete(task.id)
     world.lastId += 1
     before.made.push(world.lastId)
-    world.tasks.set(world.lastId, { ...task, id: world.lastId, entity_id: survivor })
+    world.tasks.set(world.lastId, { ...task, id: world.lastId, entity_id: survivor, updated_at: now })
+    emit(world, 'task_added', { type: 'tasks', id: world.lastId }, now)
+    emit(world, 'task_deleted', { type: 'tasks', id: task.id }, now)
   }
-  for (const gone of cards) if (gone.id !== survivor) gone.is_deleted = true
+  const keyOf = (link: World['links'][number]) =>
+    `${link.entity_type}:${link.entity_id}:${link.to_entity_type}:${link.to_entity_id}`
+  const had = new Set(before.links.map(keyOf))
+  const has = world.links.filter(touches)
+  const kept = new Set(has.map(keyOf))
+  for (const link of before.links) if (!kept.has(keyOf(link))) tellTie(world, 'entity_unlinked', link, now)
+  for (const link of has) if (!had.has(keyOf(link))) tellTie(world, 'entity_linked', link, now)
+  for (const gone of cards) {
+    if (gone.id === survivor) continue
+    gone.is_deleted = true
+    emit(world, `${singular(type)}_deleted`, { type, id: gone.id }, now)
+  }
+  emit(world, 'entity_merged', { type, id: survivor }, now)
 }
 
 export function mergeSave(ctx: Ctx): Reply {
@@ -360,10 +416,8 @@ function takeApart(ctx: Ctx, before: Before): void {
   world.elementLinks = [...world.elementLinks.filter((tie) => !mine(tie)), ...restored, ...added.filter(isNew)]
   for (const id of before.made) world.tasks.delete(id)
   for (const task of structuredClone(before.tasks)) world.tasks.set(task.id, task)
-  for (const [note, card] of before.notes) {
-    const moved = world.notes.get(note)
-    if (moved) moved.entity_id = card
-  }
+  for (const id of before.madeNotes) world.notes.delete(id)
+  for (const note of structuredClone(before.notes)) world.notes.set(note.id, note)
   world.drive.ties = world.drive.ties.filter((tie) => !(tie.entity === type && ids.includes(tie.entity_id)))
 }
 

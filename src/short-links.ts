@@ -1,16 +1,19 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { checked, writeMany } from './requests.ts'
+import { selfLinks } from './shapes/common.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* SHORT LINKS. A link is made for one contact: when he follows it, amo notes the visit on his card. The same address asked
    for twice gives two different links. */
 
-export const shortLinkShape = z.looseObject({
+export const shortLinkShape = softObject({
   /** The short address itself. */
   url: z.string(),
-  account_id: z.int().optional(),
-  metadata: z.looseObject({ entity_type: z.string(), entity_id: z.int() }).optional(),
+  account_id: extra(z.int()),
+  metadata: softObject({ entity_type: z.string(), entity_id: z.int() }).optional(),
+  _links: selfLinks,
 })
 export type ShortLink = z.infer<typeof shortLinkShape>
 

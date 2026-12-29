@@ -1,4 +1,4 @@
-import type { z } from 'zod'
+import type { z } from '#zod'
 
 import { readList } from './answers.ts'
 import { AmoError } from './errors.ts'

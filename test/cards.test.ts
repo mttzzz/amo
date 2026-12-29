@@ -156,6 +156,30 @@ test('the metadata of a form puts the deal among the incoming requests', async (
   expect(tooMany.faults).toContainEqual({ path: 'lead.fields', code: 'too_many' })
 })
 
+test('deals are filtered by their pipeline and by when they were closed; a lost one names its reason when asked', async () => {
+  const { amo } = await start({
+    lossReasons: [{ id: 800, name: 'Price' }],
+    leads: [
+      { id: 11, status_id: 143, closed_at: AT, loss_reason_id: 800 },
+      { id: 12, status_id: 142, closed_at: AT + 100 },
+      { id: 13 },
+    ],
+  })
+  expect(await idsOf(amo.leads.pages({ closed: { from: AT, to: AT } }))).toEqual([11])
+  expect(await idsOf(amo.leads.pages({ pipeline_id: 100 }))).toEqual([11, 12, 13])
+  expect(await idsOf(amo.leads.pages({ pipeline_id: 999 }))).toEqual([])
+  const lost = await amo.leads.get(11, { with: ['loss_reason'] })
+  expect(lost?._embedded.loss_reason).toMatchObject([{ id: 800 }])
+})
+
+test('contacts and companies bring their buyers and list elements when asked, empty ones too', async () => {
+  const { amo } = await start({ contacts: [{ id: 20 }], companies: [{ id: 30 }] })
+  const contact = await amo.contacts.get(20, { with: ['customers', 'catalog_elements'] })
+  expect(contact?._embedded).toMatchObject({ customers: [], catalog_elements: [] })
+  const company = await amo.companies.get(30, { with: ['customers', 'contacts'] })
+  expect(company?._embedded).toMatchObject({ customers: [], contacts: [] })
+})
+
 test('filters amo takes from anybody: whole names, ranges of sums, pairs of stages', async () => {
   const { amo } = await start({
     leads: [
@@ -265,10 +289,17 @@ test('a phone finds who has it, in any spelling, and nobody whom the search mere
     custom_fields_values: [{ field_code: 'PHONE', values: [{ value: phone }] }],
   })
   const { amo } = await start({
-    contacts: [contact(5, 'Order 290000001', '+375 29 111-11-11'), contact(6, 'Ann', '80290000001')],
+    contacts: [contact(5, 'Order 290000001', '+375 29 000-00-99'), contact(6, 'Ann', '80290000001')],
+    companies: [{ ...contact(7, 'Ann and Co', '80290000001'), _embedded: { contacts: [{ id: 6 }] } }],
+    leads: [{ id: 11, _embedded: { contacts: [{ id: 6 }] } }],
   })
   expect((await amo.contacts.byPhone('+375 29 000-00-01')).map(({ id }) => id)).toEqual([6])
   expect((await refusalOf(amo.contacts.byPhone('000001'))).faults).toEqual([{ path: 'phone', code: 'too_short' }])
+  /* What `with` names comes with them, and is typed as there. */
+  const [person] = await amo.contacts.byPhone('80290000001', { with: ['leads'] })
+  expect(person?._embedded.leads.map(({ id }) => id)).toEqual([11])
+  const [firm] = await amo.companies.byPhone('80290000001', { with: ['leads', 'contacts'] })
+  expect(firm?._embedded.contacts.map(({ id }) => id)).toEqual([6])
 })
 
 test('the bin tells what was deleted, and nothing else of it', async () => {

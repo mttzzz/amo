@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from './answers.ts'
 import type { Directory, FieldEncoder } from './directory.ts'
@@ -7,11 +7,10 @@ import { AmoError } from './errors.ts'
 import type { WriteOptions } from './fields.ts'
 import { type LeadListOptions, leadListOptions } from './filters.ts'
 import {
-  companyInput,
   type CompanyInput,
-  contactInput,
   type ContactInput,
   Draft,
+  type Existing,
   leadChange,
   type LeadChange,
   leadInput,
@@ -21,13 +20,9 @@ import {
 } from './inputs.ts'
 import { type Subscriber, subscribersOf } from './links.ts'
 import { placed } from './requests.ts'
-import { type Lead, leadShape } from './shapes.ts'
+import { type Lead, leadShape } from './shapes/cards.ts'
 import type { Transport } from './transport.ts'
 import { callMetadata, formMetadata } from './unsorted.ts'
-
-interface Existing {
-  id: number
-}
 
 /** The metadata of a form or a call: with it the deal goes among the incoming requests, whatever stage is named. */
 export type ComplexMetadata =
@@ -84,7 +79,6 @@ const complexAnswer = z.array(
     request_id: z.array(z.coerce.number().int()),
   }),
 )
-const existing = z.strictObject({ id: z.int().positive() })
 /* Only the keys: each part is read by its own shape. */
 const complexShape = z.strictObject({
   lead: z.unknown().optional(),
@@ -133,26 +127,8 @@ export function createLeads(transport: Transport, directory: Directory & FieldEn
   async function complexBody(draft: Draft, input: ComplexInput, at: string) {
     draft.read(complexShape, input, at)
     const { lead, contact, company, metadata, source } = input
-    const contacts =
-      contact &&
-      ('id' in contact
-        ? draft.read(existing, contact, `${at}contact.`)
-        : await draft.entity(
-            directory,
-            'contacts',
-            draft.read(contactInput, contact, `${at}contact.`),
-            `${at}contact.`,
-          ))
-    const companies =
-      company &&
-      ('id' in company
-        ? draft.read(existing, company, `${at}company.`)
-        : await draft.entity(
-            directory,
-            'companies',
-            draft.read(companyInput, company, `${at}company.`),
-            `${at}company.`,
-          ))
+    const contacts = contact && (await draft.tied(directory, 'contacts', contact, `${at}contact.`))
+    const companies = company && (await draft.tied(directory, 'companies', company, `${at}company.`))
     for (const [name, part] of Object.entries({ lead, contact, company })) {
       const count = part && 'fields' in part ? Object.keys(part.fields ?? {}).length : 0
       if (count > FIELDS_AT_ONCE) draft.fault(`${at}${name}.fields`, 'too_many')

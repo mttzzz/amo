@@ -860,12 +860,14 @@ const isKind = (value: unknown): value is CustomerTie['to'] =>
   value === 'contacts' || value === 'companies' || value === 'catalog_elements'
 
 /** The ties of a `link` or `unlink`, in the body of one buyer or of many; a `Reply` when amo refuses the whole. */
-function readTies(ctx: Ctx): CustomerTie[] | Reply {
+function readTies(ctx: Ctx): { ties: CustomerTie[]; isLost: boolean } | Reply {
   const own = ctx.params[0]
   const items = batch(ctx)
   if (!items) return badBody(ctx)
   if (items.length > AT_ONCE) return problem(400, TOO_MANY)
   const ties: CustomerTie[] = []
+  /* As with deals: what can be done is done, and the rest is told of the whole. */
+  let isLost = false
   for (const item of items) {
     const customer = Number(own ?? item.entity_id)
     const id = Number(item.to_entity_id)
@@ -875,10 +877,10 @@ function readTies(ctx: Ctx): CustomerTie[] | Reply {
       to === 'catalog_elements'
         ? ctx.world.catalogElements.get(id)?.catalog_id === metadata.catalog_id
         : (to === 'contacts' || to === 'companies') && ctx.world[to].get(id)?.is_deleted === false
-    if (!ctx.world.customers.has(customer) || !isKind(to) || !exists) return problem(400, 'Invalid request')
-    ties.push({ customer, to, id, metadata })
+    if (!ctx.world.customers.has(customer) || !isKind(to) || !exists) isLost = true
+    else ties.push({ customer, to, id, metadata })
   }
-  return ties
+  return { ties, isLost }
 }
 
 const findTie = (world: World, { customer, to, id }: CustomerTie) =>
@@ -887,13 +889,18 @@ const findTie = (world: World, { customer, to, id }: CustomerTie) =>
   )
 
 export function createCustomerLinks(ctx: Ctx): Reply {
-  const ties = readTies(ctx)
-  if (!Array.isArray(ties)) return ties
+  const wanted = readTies(ctx)
+  if ('status' in wanted) return wanted
   const { world } = ctx
-  const made = ties.map((tie) => {
+  const made = wanted.ties.map((tie) => {
     const { customer, to, id, metadata } = tie
     const existing = findTie(world, tie)
-    const kept = to === 'companies' ? null : to === 'contacts' ? { is_main: metadata.is_main === true } : metadata
+    const kept =
+      to === 'companies'
+        ? null
+        : to === 'contacts'
+          ? { is_main: metadata.is_main === true }
+          : { quantity: 1, ...metadata }
     if (existing) existing.metadata = kept
     else world.customerLinks.push({ customer_id: customer, to_entity_type: to, to_entity_id: id, metadata: kept })
     const listed = tieView({ customer_id: customer, to_entity_type: to, to_entity_id: id, metadata: kept })
@@ -901,13 +908,15 @@ export function createCustomerLinks(ctx: Ctx): Reply {
     const shown = to === 'catalog_elements' ? listed : { ...listed, metadata: null }
     return ctx.params[0] === undefined ? { entity_id: customer, entity_type: 'customers', ...shown } : shown
   })
+  if (wanted.isLost) return problem(400, 'Invalid request')
   return { status: 200, list: 'links', json: { _embedded: { links: made } } }
 }
 
 export function removeCustomerLinks(ctx: Ctx): Reply {
-  const ties = readTies(ctx)
-  if (!Array.isArray(ties)) return ties
-  const gone = new Set(ties.map((tie) => findTie(ctx.world, tie)))
+  const wanted = readTies(ctx)
+  if ('status' in wanted) return wanted
+  /* What is not there, or not tied, is passed over without a word. */
+  const gone = new Set(wanted.ties.map((tie) => findTie(ctx.world, tie)))
   ctx.world.customerLinks = ctx.world.customerLinks.filter((one) => !gone.has(one))
   return NO_CONTENT
 }

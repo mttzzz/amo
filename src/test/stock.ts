@@ -190,15 +190,17 @@ type Read = (
   at: string,
   errors: FieldError[],
   field: CustomField,
+  /** The invoice reckons its VAT on top of the prices. */
+  hasVatOnTop: boolean,
 ) => object | Reply | undefined
 
 const ITEM_KEYS = new Set(
-  'sku product_id description unit_price unit_type quantity discount vat_rate_id vat_rate_value external_uid total_sum bonus_points_per_purchase metadata is_discount_recalculated is_total_sum_recalculated'.split(
+  'sku product_id description unit_price unit_type quantity discount vat_rate_id vat_rate_value external_uid bonus_points_per_purchase metadata'.split(
     ' ',
   ),
 )
 
-const itemValue: Read = (world, value, at, errors) => {
+const itemValue: Read = (world, value, at, errors, _field, hasVatOnTop) => {
   if (!isObject(value)) {
     mistyped(errors, at, 'array')
     return undefined
@@ -207,6 +209,10 @@ const itemValue: Read = (world, value, at, errors) => {
     errors.push({ code: 'NotBlank', path: at, detail: 'This value should not be blank.' })
     return undefined
   }
+  /* Words that may be left out may not be empty: these two amo checks. */
+  for (const key of ['description', 'unit_type'])
+    if (value[key] === '' || value[key] === null)
+      errors.push({ code: 'NotBlank', path: `${at}.${key}`, detail: 'This value should not be blank.' })
   for (const key of Object.keys(value).filter((one) => !ITEM_KEYS.has(one)))
     errors.push({ code: 'FieldNotExpected', path: `${at}.${key}`, detail: 'This field was not expected.' })
   const discount = isObject(value.discount) ? value.discount : { type: 'percentage', value: 0 }
@@ -233,14 +239,15 @@ const itemValue: Read = (world, value, at, errors) => {
     quantity,
     discount: { type: discount.type, value: Number(discount.value) },
     vat_rate_id: value.vat_rate_id ?? 0,
-    vat_rate_value: 0,
-    bonus_points_per_purchase: 0,
+    vat_rate_value: Number(value.vat_rate_value ?? 0),
+    bonus_points_per_purchase: Number(value.bonus_points_per_purchase ?? 0),
     external_uid: value.external_uid ?? '',
     metadata: [],
     is_discount_recalculated: false,
     /* A sum cannot be shared among nothing. */
     is_total_sum_recalculated: quantity === 0,
-    total_sum: Math.round((whole - off) * 10_000) / 10_000,
+    total_sum:
+      Math.round((whole - off) * (hasVatOnTop ? 1 + Number(value.vat_rate_value ?? 0) / 100 : 1) * 10_000) / 10_000,
   }
 }
 
@@ -324,6 +331,8 @@ export function writeValues(
   const zone = world.account.datetime_settings.timezone ?? 'UTC'
   const values = writeFields(fields, zone, current, input, PATH, errors, world.drive)
   if (errors.length > 0 || !Array.isArray(input)) return { values }
+  const hasVatOnTop =
+    values?.find((one) => one.field_code === 'BILL_VAT_TYPE')?.values[0]?.enum_code === 'vat_not_included'
   for (const [index, item] of input.entries()) {
     if (!isObject(item) || item.values === null) continue
     const field = fields.find(
@@ -334,7 +343,8 @@ export function writeValues(
     if (!read || !stored) continue
     const kept: { value: unknown }[] = []
     for (const [place, one] of stored.values.entries()) {
-      const value = read(world, one.value, `${PATH}.${index}.values.${place}.value`, errors, field)
+      const at = `${PATH}.${index}.values.${place}.value`
+      const value = read(world, one.value, at, errors, field, hasVatOnTop)
       if (value === undefined) return { values }
       if (isReply(value)) return value
       if (Object.keys(value).length > 0) kept.push({ value })

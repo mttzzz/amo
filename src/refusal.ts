@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import type { AmoErrorKind, Fault } from './errors.ts'
 
@@ -79,9 +79,11 @@ function faultsOf(body: z.infer<typeof problem>): Fault[] {
 }
 
 /* What is written to does not exist. By its code: the owner of a note (226) or of a call (263), a purchase (404); by its
-   text: a note (225), the owner of a task (237), the task itself, a customer of a purchase (282), the list of an element (288, 298), a customer by name. */
-const NO_SUCH_THING = /"(?:code|status)":(?:226|263|404)\b|"message":"Error 282\."/u
-const NO_SUCH_TEXT = /^Код ошибки (?:225|237)\b|^Error (?:282|288|298)\b| not found$/u
+   text: a note (225), the owner of a task (237), the task itself, a customer of a purchase (282), the list of an element (288, 298), a customer by name,
+   the contact or company of an incoming request. */
+const NO_SUCH_THING = /"code":226\b|"status":263\b|"message":"Error 282\."/u
+const NO_SUCH_TEXT =
+  /^Код ошибки (?:225|237)\b|^Error (?:282|288|298)\b|^(?:Customer|Entity) not found$|^Can not found linked entities by id$/u
 /* The plan is exceeded: a PATCH of a deal, a new deal, a new contact. */
 const OVER_PLAN = /^(?:Not enough rights|Payment Required)$|Код ошибки 205\b/u
 
@@ -105,6 +107,7 @@ const WORDS: readonly [RegExp, Fault][] = [
   [/^Invalid filter task type$/u, { path: 'filter.task_type', code: 'no_such_option' }],
   /* 422: an account holds 49 pipelines, whatever its page says. 400: more people than the plan allows. */
   [/^(?:Pipeline limit reached|User limit \(\d+\) exceeded)$/u, { path: '', code: 'limit_reached' }],
+  [/^Only pipelines without leads can be deleted$/u, { path: '', code: 'has_leads' }],
 ]
 const faultIn = (detail: string): Fault | undefined => WORDS.find(([text]) => text.test(detail))?.[1]
 
@@ -172,12 +175,14 @@ export function readRefusal(status: number, text: string): Refusal {
     /* A bot run on an entity that is not there, or not ours: amo does not tell which of the two. */
     if (NOT_FOUND_OR_HIDDEN.test(detail || (body?.message ?? '')))
       return { kind, faults: [{ path: 'entity_id', code: 'not_found_or_no_rights' }] }
+    /* The mail host's words for a mailbox its owner shows to nobody else: a page of a server in front says nothing. */
+    if (body?.message === 'Access Denied') return { kind, faults: [{ path: '', code: 'access_denied' }] }
     return { kind, faults: body?.error_type ? faultsOf(body) : [] }
   }
   /* Without its words a refusal says nothing: a 404 may be a page of a server in front of amo, a 400 may ask to try again. */
   if (body === undefined) return { kind: 'passing', faults: [] }
   /* So amo's backend answers now and then of things that are there; of missing ones it names the thing: «User not found». */
-  if (status === 404 && detail === 'File not found.') return { kind: 'passing', faults: [] }
+  if (status === 404 && /^(?:File|Account) not found\.?$/u.test(detail)) return { kind: 'passing', faults: [] }
   if (status === 404) return { kind: 'not_found', faults: body.error_type ? faultsOf(body) : [] }
   if (status === 400) {
     if (/повторите попытку/iu.test(detail)) return { kind: 'passing', faults: [] }

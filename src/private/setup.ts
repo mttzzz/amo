@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import type { Directory } from '../directory.ts'
@@ -56,7 +56,8 @@ export type CardLookInput = z.input<typeof lookInput>
 /** A place as amo tells it: the id of a field as text, an empty place as two nulls. */
 const toldPlace = z
   .object({
-    entity_type: z.coerce.number().pipe(entity).nullable().catch(null),
+    /* A kind of card nobody knows is a changed shape: taken for an empty place, the next `set` would erase it. */
+    entity_type: z.preprocess((value) => (value === null ? null : Number(value)), entity.nullable()),
     field_name: z.coerce.string().nullable(),
   })
   .transform(({ entity_type, field_name }) =>
@@ -96,7 +97,7 @@ export interface Setup {
   taskTypes: {
     /** The id of the new kind. A name is cut by amo at 16 characters, so a longer one is refused here. */
     add: (input: TaskTypeInput) => Promise<number>
-    /** Kinds of one's own. An id that is not there is passed over. */
+    /** Kinds of one's own; amo's (1, 2, 3) are refused here. An id that is not there is passed over. */
     remove: (ids: readonly number[]) => Promise<void>
   }
   pipelines: {
@@ -109,7 +110,7 @@ export interface Setup {
   cardLook: {
     /** `null`: there is no such pipeline (amo itself would answer with its usual look). */
     get: (pipelineId: number) => Promise<CardLook | null>
-    /** The whole look at once. **`applyForAll` gives it to every pipeline of the account.** */
+    /** The whole look at once. **`applyForAll` gives it to every pipeline of the account**; never tried on a live one. */
     set: (pipelineId: number, look: CardLookInput, options?: { applyForAll?: boolean }) => Promise<void>
   }
 }
@@ -134,7 +135,7 @@ export function createSetup(transport: Transport, directory: Directory): Setup {
     const told = readBody(departmentShape, operation, answer)
     if (told.status === 'ok') return true
     if (!(await departments()).includes(id)) return false
-    throw new AmoError('invalid', { operation, status: answer.status, faults: [{ path: 'name', code: told.data }] })
+    throw new AmoError('invalid', { operation, status: answer.status, faults: [{ path: 'name', code: 'refused' }] })
   }
 
   async function shelve(pipelineId: number, is_archive: boolean): Promise<void> {
@@ -143,8 +144,9 @@ export function createSetup(transport: Transport, directory: Directory): Setup {
       const answer = await transport.send(ARCHIVE, { path: { id: pipelineId }, body: { is_archive } })
       readBody(z.object({ id: z.literal(pipelineId), is_archive: z.literal(is_archive) }), ARCHIVE, answer)
     } catch (error) {
-      /* A pipeline that is not there is answered by a 500, like any other failure of this address. */
-      if (isAmoError(error, 'unknown_outcome') && !(await exists(pipelineId))) throw missing(ARCHIVE)
+      /* A pipeline that is not there is answered by a 500, like any other failure of this address. Where that cannot be
+         asked either, the write stays not known: the failure of the question must not pass for «nothing was done». */
+      if (isAmoError(error, 'unknown_outcome') && !(await exists(pipelineId).catch(() => true))) throw missing(ARCHIVE)
       throw error
     } finally {
       await directory.forget('pipelines')
@@ -157,7 +159,7 @@ export function createSetup(transport: Transport, directory: Directory): Setup {
       const answer = await transport.send(ADD_DEPARTMENT, { form })
       const told = readBody(departmentShape, ADD_DEPARTMENT, answer)
       if (told.status !== 'ok') {
-        const faults = [{ path: 'name', code: told.data }]
+        const faults = [{ path: 'name', code: 'refused' }]
         throw new AmoError('invalid', { operation: ADD_DEPARTMENT, status: answer.status, faults })
       }
       const { ID, NAME } = readBody(departmentAdded, ADD_DEPARTMENT, { ...answer, body: told.data })
@@ -192,6 +194,10 @@ export function createSetup(transport: Transport, directory: Directory): Setup {
     async remove(ids) {
       for (const id of ids) checkId(TASK_TYPES, id, 'ids')
       if (ids.length === 0) return
+      /* The answer to a removal of amo's own kinds reads like success. */
+      if (ids.some((id) => id <= 3)) {
+        throw new AmoError('invalid', { operation: TASK_TYPES, faults: [{ path: 'ids', code: 'system_kind' }] })
+      }
       const answer = await transport.send(TASK_TYPES, { form: { ACTION: 'ALL_EDIT', 'delete[]': ids } })
       /* The answer lists the kinds of one's own that are left. */
       const left = z.object({ status: z.literal('OK'), data: mapOf(z.object({ id: z.int() })) })

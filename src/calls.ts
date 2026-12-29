@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from './answers.ts'
 import { AmoError, isAmoError } from './errors.ts'
@@ -6,7 +6,9 @@ import type { WriteOptions } from './fields.ts'
 import { Draft, seconds } from './inputs.ts'
 import { createNotesOfKind, noteParams } from './notes.ts'
 import { checked } from './requests.ts'
-import type { EntityType, Note } from './shapes.ts'
+import type { EntityType } from './shapes/common.ts'
+import type { Note } from './shapes/note.ts'
+import { softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* CALLS OF A TELEPHONY. A call is added by the phone alone, as a note of the card amo chooses: the deal of a contact or
@@ -106,10 +108,10 @@ const AT_MOST = 250
 const PLURAL = { lead: 'leads', contact: 'contacts', company: 'companies', customer: 'customers' } as const
 
 const answered = z.object({
-  errors: z.array(z.looseObject({ status: z.int(), request_id: z.coerce.string() })),
+  errors: z.array(softObject({ status: z.int(), request_id: z.coerce.string() })),
   _embedded: z.object({
     calls: z.array(
-      z.looseObject({
+      softObject({
         id,
         entity_id: id,
         entity_type: z.enum(['lead', 'contact', 'company', 'customer']),
@@ -137,6 +139,9 @@ function dialled(phone: string): string {
   const digits = phone.replaceAll(/\D/gu, '')
   return digits && `+${digits}`
 }
+
+const unreadable = () =>
+  new AmoError('unavailable', { operation: LIST, faults: [{ path: '_embedded.notes', code: 'unreadable' }] })
 
 /* A call as it goes out: its texts without what amo drops; a phone is never cut. */
 function outgoing(draft: Draft, call: z.output<typeof callInput>, at: string): object {
@@ -212,18 +217,10 @@ export function createCalls(transport: Transport): Calls {
         // oxlint-disable-next-line no-await-in-loop -- one list after the other, each page by page
         for await (const { items, rejected } of pages) {
           /* One that cannot be read may be the one looked for. */
-          if (rejected.length > 0)
-            throw new AmoError('unavailable', {
-              operation: LIST,
-              faults: [{ path: '_embedded.notes', code: 'unreadable' }],
-            })
+          if (rejected.length > 0) throw unreadable()
           for (const note of items) {
             const params = noteParams(note, 'call_in', 'call_out')
-            if (!params)
-              throw new AmoError('unavailable', {
-                operation: LIST,
-                faults: [{ path: '_embedded.notes', code: 'unreadable' }],
-              })
+            if (!params) throw unreadable()
             if (String(params.uniq) === uniq && String(params.phone) === sent) found.push({ entity_type, note })
           }
         }

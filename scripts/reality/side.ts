@@ -31,7 +31,8 @@ export interface Section {
   cleanUp?: (real: Side, amo: Amo) => Promise<void>
 }
 
-export function sideOf(at: string, bearer: string, pauseMs: number): Side {
+/** `mayAsk` throws when the run has been told to end. */
+export function sideOf(at: string, bearer: string, pauseMs: number, mayAsk = () => {}): Side {
   const names = new Map<number, string>()
   return {
     names,
@@ -42,6 +43,7 @@ export function sideOf(at: string, bearer: string, pauseMs: number): Side {
     },
     async ask(method, path, body) {
       await Bun.sleep(pauseMs)
+      mayAsk()
       const isForm = body instanceof URLSearchParams
       const headers: Record<string, string> = { authorization: `Bearer ${bearer}` }
       if (!isForm) headers['content-type'] = 'application/json'

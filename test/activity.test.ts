@@ -235,8 +235,11 @@ describe('tasks', () => {
   test('a card is named by both halves and a result is no «not done»: told before anything is sent', async () => {
     const { server, amo } = await start()
     const refused: (() => Promise<unknown>)[] = [
+      // @ts-expect-error -- the types refuse half a card, the check is for who has none
       () => amo.tasks.create({ ...task, entity_id: 10 }),
+      // @ts-expect-error -- of a change too
       () => amo.tasks.update(1, { entity_id: 10 }),
+      // @ts-expect-error -- and either half
       () => amo.tasks.update(1, { entity_type: 'leads' }),
       () => amo.tasks.update(1, { is_completed: false, result: { text: 'x' } }),
       () => amo.tasks.create({ text: '😀', complete_till: NOW }),
@@ -340,6 +343,8 @@ describe('tasks', () => {
     expect(await ids({ is_completed: true })).toEqual([c!])
     expect(await ids({ responsible_user_id: [2] })).toEqual([b!])
     expect(await ids({ created_by: [2] })).toEqual([b!])
+    expect(await ids({ responsible_user_id: 2 })).toEqual([b!])
+    expect(await ids({ created_by: 2 })).toEqual([b!])
     expect(await ids({ task_type: [2] })).toEqual([b!])
     expect(await ids({ complete_till: { from: NOW + 100, to: NOW + 100 } })).toEqual([a!])
     expect(await ids({ complete_till: { to: NOW + 100 } })).toEqual([a!, c!])
@@ -568,6 +573,8 @@ describe('events', () => {
     expect(await types({ ...deal, created: { to: NOW } })).not.toContain('task_added')
     expect(await types({ ...deal, created: { from: NOW, to: NOW } })).toContain('sale_field_changed')
     expect(await types({ ...deal, created_by: [1] })).toEqual([])
+    expect(await types({ ...deal, created_by: 1 })).toEqual([])
+    expect(await types({ ...deal, created_by: 0 })).toEqual(await types({ ...deal, created_by: [0] }))
     const stage = { pipeline_id: 100, status_id: 103 }
     expect(await types({ ...deal, value_after: { leads_statuses: [stage] } })).toEqual(['lead_status_changed'])
     expect(await types({ ...deal, value_before: { leads_statuses: [stage] } })).toEqual(['lead_status_changed'])
@@ -695,7 +702,8 @@ describe('what a list is asked is what it gives', () => {
     expect(await types(responsible)).toEqual(['entity_responsible_changed'])
     const option = { type: ['custom_field_501_value_changed'], value_after: { custom_field_values: [2] } } as const
     expect(await types(option)).toEqual(['custom_field_501_value_changed'])
-    expect(await types({ type: ['name_field_changed'], value_after: { value: 'Renamed' } })).toHaveLength(1)
+    // amo takes no heed of the case.
+    expect(await types({ type: ['name_field_changed'], value_after: { value: 'renamed' } })).toHaveLength(1)
     expect(await types({ type: ['sale_field_changed', 'name_field_changed'] })).toEqual([
       'name_field_changed',
       'sale_field_changed',
@@ -704,6 +712,10 @@ describe('what a list is asked is what it gives', () => {
     const asked = () => server.requests.at(-1)!.query.filter(([name]) => name.startsWith('filter['))
     await types(responsible)
     expect(asked()).toContainEqual(['filter[value_after][responsible_user_id]', '2,1'])
+    expect(await types({ ...responsible, value_after: { responsible_user_id: 2 } })).toHaveLength(1)
+    /* The robot, one person as any: he is asked for, not dropped. */
+    expect(await types({ ...responsible, value_after: { responsible_user_id: 0 } })).toEqual([])
+    expect(asked()).toContainEqual(['filter[value_after][responsible_user_id]', '0'])
     await types(option)
     expect(asked()).toContainEqual(['filter[value_after][custom_field_values]', '2'])
     expect(asked()).toContainEqual(['filter[type]', 'custom_field_501_value_changed'])
@@ -811,13 +823,13 @@ describe('writes that are told apart', () => {
     await notes.add({ note_type: 'geolocation', params: { text: 'x', address: 'a😀', longitude: 1, latitude: 1 } })
     expect(server.requests.at(-1)?.body).toMatchObject([{ params: { address: 'a' } }])
     const sent = server.requests.length
-    const whole = { uniq: 'u', duration: 1, source: 's', phone: '1' }
+    const short = { uniq: 'u', duration: 1, source: 's', phone: '1' }
     for (const wrong of [
-      { note_type: 'call_in', params: { ...whole, call_result: 'x'.repeat(256) } },
-      { note_type: 'call_in', params: { ...whole, call_responsible: 'x'.repeat(256) } },
-      { note_type: 'call_in', params: { ...whole, phone: '1'.repeat(65) } },
-      { note_type: 'call_in', params: { ...whole, call_status: 9 } },
-      { note_type: 'call_in', params: { ...whole, nonsense: 1 } },
+      { note_type: 'call_in', params: { ...short, call_result: 'x'.repeat(256) } },
+      { note_type: 'call_in', params: { ...short, call_responsible: 'x'.repeat(256) } },
+      { note_type: 'call_in', params: { ...short, phone: '1'.repeat(65) } },
+      { note_type: 'call_in', params: { ...short, call_status: 9 } },
+      { note_type: 'call_in', params: { ...short, nonsense: 1 } },
       { note_type: 'common', params: { text: 'x', nonsense: 1 } },
       { note_type: 'common', params: { text: 'x' }, nonsense: 1 },
       { note_type: 'common', params: { text: 'x' }, created_at: Date.now() },

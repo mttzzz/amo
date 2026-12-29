@@ -1,6 +1,7 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody, readList } from './answers.ts'
+import { mapByIds } from './by-ids.ts'
 import type { Directory, FieldEncoder } from './directory.ts'
 import { AmoError, type Fault } from './errors.ts'
 import { type EncodedField, type FieldInput, type FieldInputs, phonesOf, type WriteOptions } from './fields.ts'
@@ -15,9 +16,11 @@ import {
 import { Draft, NAME_LIMIT } from './inputs.ts'
 import { createLinks, type Links } from './links.ts'
 import { createNotes, type Notes } from './notes.ts'
-import { inRange, type ListRequest, type Page, pagesOf, rangeQuery, type TimeRange } from './pages.ts'
-import { type Changed, changeMany, checked, checkId, saysNothing, writeMany } from './requests.ts'
-import type { EntityType, Field, FilledField } from './shapes.ts'
+import { inRange, type Page, pagesOf, rangeQuery, type TimeRange } from './pages.ts'
+import { type Changed, changeMany, checked, checkId, getOne, saysNothing, writeMany } from './requests.ts'
+import type { EntityType, FilledField } from './shapes/common.ts'
+import type { Field } from './shapes/setup.ts'
+import { softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* DEALS, CONTACTS AND COMPANIES. The three have the same methods and differ in what is linked to them. */
@@ -148,15 +151,14 @@ const IDS_AT_ONCE = 250
 
 const created = z.object({ id: z.int().positive() })
 const written = z.object({ id: z.int().positive(), updated_at: z.int() })
-const binned = z
-  .looseObject({
-    id: z.int().positive(),
-    /* amo has said `false` of deleted contacts and companies; what is in the bin has lost its creation in any case. */
-    is_deleted: z.boolean(),
-    created_at: z.int().nullish(),
-    updated_at: z.int().nullish(),
-    updated_by: z.int().nullish(),
-  })
+const binned = softObject({
+  id: z.int().positive(),
+  /* amo has said `false` of deleted contacts and companies; what is in the bin has lost its creation in any case. */
+  is_deleted: z.boolean(),
+  created_at: z.int().nullish(),
+  updated_at: z.int().nullish(),
+  updated_by: z.int().nullish(),
+})
   /* A living card among them: amo has not heard of `only_deleted`. */
   .refine((card) => card.is_deleted || card.created_at === null, { path: ['is_deleted'] })
   .transform(({ id, updated_at, updated_by }): Deleted => ({
@@ -166,15 +168,15 @@ const binned = z
   }))
 
 /** Contacts and companies: who has a phone can be found by it. */
-export interface ByPhone<T> {
+export interface ByPhone<T extends Card, Embeds extends string> {
   /**
    * The cards one of whose phones is this number: the digits of the shorter spelling end the longer one, and no more than
    * a country code or a trunk prefix (`8`, `0`, `00`, `80`) stands differently in front; an extension is apart, and a comma
    * or a word divides two numbers in one value. `query` alone is a search and may put strangers first. **Better nobody than
    * a stranger**: a number kept or asked without its area code is not found, nor two numbers divided by a space alone.
-   * Seven digits at least.
+   * Seven digits at least. What `with` names is there, as in `byIds`.
    */
-  byPhone: (phone: string) => Promise<T[]>
+  byPhone: <K extends Embeds = never>(phone: string, options?: With<K>) => Promise<Embedding<T, K>[]>
 }
 
 const LEAST_DIGITS = 7
@@ -257,17 +259,20 @@ export function createTurns(): Turns {
 export function withPhones<T extends Card, Embeds extends string, New, Change>(
   operation: string,
   entities: Entities<T, Embeds, New, Change>,
-): Entities<T, Embeds, New, Change> & ByPhone<T> {
+): Entities<T, Embeds, New, Change> & ByPhone<T, Embeds> {
   return {
     ...entities,
-    async byPhone(phone) {
+    async byPhone<K extends Embeds = never>(phone: string, options?: With<K>) {
       const [asked] = numbersIn(phone)
       if (asked === undefined) {
         throw new AmoError('invalid', { operation, faults: [{ path: 'phone', code: 'too_short' }] })
       }
-      const found: T[] = []
+      const found: Embedding<T, K>[] = []
       /* amo's search finds a number by its end: the shortest end that is surely of every spelling. */
-      for await (const { items, rejected } of entities.pages({ query: asked.slice(-LEAST_DIGITS) })) {
+      for await (const { items, rejected } of entities.pages<K>({
+        query: asked.slice(-LEAST_DIGITS),
+        with: options?.with,
+      })) {
         if (rejected.length > 0) {
           throw new AmoError('unavailable', { operation, faults: [{ path: '_embedded', code: 'unreadable' }] })
         }
@@ -306,33 +311,10 @@ export function createEntities<
       context.addIssue({ code: 'custom', path: ['_embedded'], message: 'not all that was asked for' })
       return z.NEVER
     })
-  async function chunkByIds<K extends Embeds>(ids: readonly number[], keys: readonly K[]) {
-    const asked = new Set(ids)
-    const found = new Map<number, Embedding<T, K>>()
-    const request: ListRequest<Embedding<T, K>> = {
-      operation: operations.list,
-      key: type,
-      shape: shapeWith(keys),
-      parts: { query: { ...withQuery(keys), 'filter[id][]': ids } },
-      limit: IDS_AT_ONCE,
-      fits: ({ id }) => asked.has(id),
-    }
-    for await (const { items, rejected } of pagesOf(transport, request)) {
-      /* Left out, it would pass for one that does not exist. */
-      if (rejected.length > 0) {
-        const faults = [{ path: `_embedded.${type}`, code: 'unreadable' }]
-        throw new AmoError('unavailable', { operation: operations.list, faults })
-      }
-      for (const item of items) found.set(item.id, item)
-      if (found.size === asked.size) break
-    }
-    return found
-  }
 
   async function getCard<K extends Embeds>(id: number, keys: readonly K[]): Promise<Embedding<T, K> | null> {
     checkId(operations.get, id)
-    const answer = await transport.send(operations.get, { path: { id }, query: withQuery(keys) })
-    return answer.body === null ? null : readBody(shapeWith(keys), operations.get, answer)
+    return getOne(transport, operations.get, shapeWith(keys), { path: { id }, query: withQuery(keys) })
   }
 
   /** One new card in amo's words; its faults are noted in the draft. */
@@ -379,7 +361,10 @@ export function createEntities<
       // oxlint-disable-next-line no-await-in-loop -- the dictionary is asked once and then answers from memory
       const field = await directory.field(type, key)
       if (field?.type !== 'multitext' && field?.type !== 'multiselect') {
-        faults.push({ path: `fields.${key}`, code: field ? 'not_several' : 'unknown_field' })
+        faults.push({
+          path: `fields.${key}`,
+          ...(field ? { code: 'not_several', name: field.name } : { code: 'unknown_field' }),
+        })
         continue
       }
       if (Array.isArray(input) && input.length === 0) continue
@@ -389,7 +374,7 @@ export function createEntities<
           ? { encoded: [], problems: [{ code: 'wrong_kind' }] }
           : // oxlint-disable-next-line no-await-in-loop -- the dictionary is asked once and then answers from memory
             await directory.encode(type, { [field.id]: input }, options)
-      faults.push(...problems.map(({ code }) => ({ path: `fields.${key}`, code })))
+      faults.push(...problems.map(({ code }) => ({ path: `fields.${key}`, code, name: field.name })))
       const filled = card.custom_fields_values?.find(({ field_id }) => field_id === field.id)
       const values = added(field, filled, encoded[0]?.values ?? [])
       if (values) more[field.id] = values
@@ -408,12 +393,16 @@ export function createEntities<
     get: (id, { with: keys = [] } = {}) => getCard(id, keys),
 
     async byIds(ids, { with: keys = [] } = {}) {
-      const all = [...new Set(ids)]
-      for (const id of all) checkId(operations.list, id)
-      const chunks = Array.from({ length: Math.ceil(all.length / IDS_AT_ONCE) }, (_, index) =>
-        chunkByIds(all.slice(index * IDS_AT_ONCE, (index + 1) * IDS_AT_ONCE), keys),
+      return mapByIds(operations.list, type, ids, (chunk) =>
+        pagesOf(transport, {
+          operation: operations.list,
+          key: type,
+          shape: shapeWith(keys),
+          parts: { query: { ...withQuery(keys), 'filter[id][]': chunk } },
+          limit: IDS_AT_ONCE,
+          fits: ({ id }) => chunk.includes(id),
+        }),
       )
-      return new Map((await Promise.all(chunks)).flatMap((found) => [...found]))
     },
 
     async *pages<K extends Embeds>(options?: Filters & With<K>) {

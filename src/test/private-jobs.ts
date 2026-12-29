@@ -59,7 +59,7 @@ export function jobState(ctx: Ctx): Reply {
   const data = { request_id: 0, job_id: String(id), status, total, processed_count: processed, result: null }
   const every = ['not_enough_rights', 'required_fields', 'not_found', 'manager_change_loop']
   const errors = every.map((type) => ({ type, count: reasons.includes(type) ? lost : 0 }))
-  return told({ errors: [], data: [status === 4 || lost > 0 ? { ...data, errors } : data] })
+  return told({ errors: [], data: [lost > 0 ? { ...data, errors } : data] })
 }
 
 const numbers = (value: unknown): number[] => listOf(value).map(Number)
@@ -73,7 +73,8 @@ function filtered(world: World, filter: unknown): Lead[] {
       numbers(ids).map((id) => `${pipeline}:${id}`),
     ),
   )
-  const people = numbers(at(filter, 'main_user'))
+  /* A person 0 amo passes over, like a filter it does not know. */
+  const people = numbers(at(filter, 'main_user')).filter((id) => id > 0)
   const tags = numbers(at(filter, 'tags'))
   return [...world.leads.values()].filter(
     (lead) =>
@@ -168,6 +169,8 @@ function work(ctx: Ctx, { type, action, data }: Order, id: number): boolean {
       : [...world.pipelines.keys()].find((one) => statusOf(world, one, status))!
     const closed = CLOSED_STATUSES.includes(status)
     Object.assign(lead, { status_id: status, pipeline_id: pipeline, closed_at: closed ? now : null })
+    const reason = Number(at(data, 'LOSS_REASON_ID'))
+    if (world.lossReasons.has(reason)) lead.loss_reason_id = reason
     if (at(data, 'close_tasks') === '1') {
       for (const task of world.tasks.values())
         if (task.entity_type === 'leads' && task.entity_id === id) task.is_completed = true
@@ -212,13 +215,14 @@ export function setJob(ctx: Ctx): Reply {
   const ids = numbers(at(order, 'ids'))
   if (!filter && ids.length === 0) return started(ctx, { code: 400 })
   const run = (): Outcome => {
-    const failed = (total: number): Outcome => ({ status: 4, total, processed: total })
-    if (action === 1 && !world.users.has(Number(at(data, 'responsible_user_id')))) return failed(0)
+    /* A job amo calls failed tells of no card at all. */
+    const failed = (): Outcome => ({ status: 4, total: 0, processed: 0 })
+    if (action === 1 && !world.users.has(Number(at(data, 'responsible_user_id')))) return failed()
     if (action === 3) {
       const status = Number(at(data, 'STATUS_ID'))
-      if (![...world.pipelines.keys()].some((one) => statusOf(world, one, status))) return failed(0)
+      if (![...world.pipelines.keys()].some((one) => statusOf(world, one, status))) return failed()
     }
-    if (action === 7 && listOf(at(data, 'tags')).length === 0) return failed(0)
+    if (action === 7 && listOf(at(data, 'tags')).length === 0) return failed()
     if (action === 15) {
       const named = new Set(listOf(at(data, 'custom_fields_values')).map((entry) => Number(at(entry, 'id'))))
       if (type === 'tasks' || !world.fields[type].some((field) => named.has(field.id))) {
@@ -227,10 +231,11 @@ export function setJob(ctx: Ctx): Reply {
     }
     const taken = filter ? filtered(world, at(filter, 'filter')).map((lead) => lead.id) : [...new Set(ids)]
     if (filter && taken.length === 0) {
-      return at(filter, 'filter', 'main_user') ? failed(0) : { status: 3, total: 0, processed: 0 }
+      return at(filter, 'filter', 'main_user') ? failed() : { status: 3, total: 0, processed: 0 }
     }
     const done = taken.filter((id) => work(ctx, { type, action, data }, id)).length
-    if (action === 3 && done === 0) return failed(taken.length)
+    /* A move that could move nobody is failed too, with every card counted and no reason told. */
+    if (action === 3 && done === 0) return { status: 4, total: taken.length, processed: taken.length }
     const reasons = REASONS[action] ?? ['not_enough_rights']
     return { status: 3, total: taken.length, processed: taken.length, refused: taken.length - done, reasons }
   }

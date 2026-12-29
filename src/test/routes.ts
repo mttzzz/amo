@@ -119,6 +119,7 @@ import {
   getDriveFile,
   getFileLinks,
   getManyFileLinks,
+  issueToken,
   listDriveFiles,
   listVersions,
   openSession,
@@ -452,6 +453,7 @@ const ROUTES: Route[] = [
 
   // Drive. What stands for one file comes after the addresses with a word of their own.
   route('POST', '/v1.0/sessions', openSession),
+  route('POST', '/ajax/v4/files/issue_token', issueToken),
   route('POST', '/upload/{part}', uploadPart),
   route('GET', '/v1.0/files', listDriveFiles),
   route('DELETE', '/v1.0/files', deleteFiles),

@@ -1,4 +1,5 @@
 import { AmoError } from '../errors.ts'
+import { sorted } from '../sorted.ts'
 import type { Transport } from '../transport.ts'
 import { type CardSnapshot, type Mergeable, snapshots } from './merge-card.ts'
 
@@ -8,7 +9,7 @@ import { type CardSnapshot, type Mergeable, snapshots } from './merge-card.ts'
 const canonical = (value: unknown): string =>
   JSON.stringify(value, (_, inner: unknown) =>
     typeof inner === 'object' && inner !== null && !Array.isArray(inner)
-      ? Object.fromEntries(Object.entries(inner).toSorted(([a], [b]) => a.localeCompare(b)))
+      ? Object.fromEntries(sorted(Object.entries(inner), ([a], [b]) => a.localeCompare(b)))
       : inner,
   )
 
@@ -34,6 +35,17 @@ function changeOwn(changes: Changes, current: CardSnapshot, wanted: CardSnapshot
     paths.push(key)
   }
   if (wanted.name && current.name !== wanted.name) put('name', wanted.name)
+  /* A written name empties the parts, and beside parts a name is passed over: they are written where the name is made of
+     them. amo's own merge leaves other pairs, which the API cannot write: those are told as not kept. */
+  const whole = [wanted.first_name, wanted.last_name].filter(Boolean).join(' ')
+  const isSplit =
+    (current.first_name ?? '') !== (wanted.first_name ?? '') || (current.last_name ?? '') !== (wanted.last_name ?? '')
+  if (whole !== '' && (isSplit || body.name !== undefined)) {
+    if (whole === wanted.name) {
+      put('first_name', wanted.first_name ?? '')
+      put('last_name', wanted.last_name ?? '')
+    } else if (isSplit) paths.push('first_name')
+  }
   if (wanted.price !== undefined && (current.price ?? 0) !== (wanted.price ?? 0)) put('price', wanted.price ?? 0)
   if (wanted.responsible_user_id !== 0 && current.responsible_user_id !== wanted.responsible_user_id) {
     put('responsible_user_id', wanted.responsible_user_id)
@@ -75,12 +87,17 @@ function changeTies(changes: Changes, current: CardSnapshot, wanted: CardSnapsho
     else body.tags_to_add = lost.map((id) => ({ id }))
     paths.push('tags')
   }
-  for (const kind of ['contacts', 'companies', 'leads'] as const) {
+  for (const kind of ['contacts', 'companies', 'leads', 'customers'] as const) {
     const missing = without(wanted[kind], current[kind])
     const more = isExact ? without(current[kind], wanted[kind]) : []
     link.push(...missing.map((id) => ({ to_entity_id: id, to_entity_type: kind })))
     unlink.push(...more.map((id) => ({ to_entity_id: id, to_entity_type: kind })))
     if (missing.length + more.length > 0) paths.push(kind)
+  }
+  const main = wanted.main_contact
+  if (main !== undefined && current.main_contact !== main) {
+    link.push({ to_entity_id: main, to_entity_type: 'contacts', metadata: { is_main: true } })
+    paths.push('main_contact')
   }
   for (const { id, catalog_id, quantity, price_id } of wanted.elements) {
     const have = elementOf(current, id)
@@ -106,6 +123,72 @@ function changesOf(current: CardSnapshot, wanted: CardSnapshot, isExact: boolean
   changeFields(changes, current, wanted, isExact)
   changeTies(changes, current, wanted, isExact)
   return changes
+}
+
+const valuesOf = (card: CardSnapshot, id: number) => card.fields.find((field) => field.field_id === id)
+const same = (id: number): number => id
+
+/**
+ * `base` with what somebody has written over it since: a part of `now` that is neither as in `base` nor as in any state
+ * of `known` (what the merge made, what was to be) stays, and is named in `changed`.
+ */
+export function since(
+  base: CardSnapshot,
+  known: readonly CardSnapshot[],
+  now: CardSnapshot,
+): { target: CardSnapshot; changed: string[] } {
+  const changed: string[] = []
+  const keeps = (path: string, part: (card: CardSnapshot) => unknown): boolean => {
+    const is = canonical(part(now))
+    if ([base, ...known].some((card) => canonical(part(card)) === is)) return false
+    changed.push(path)
+    return true
+  }
+  const list = <T>(path: string, part: (card: CardSnapshot) => T[], key: (item: T) => unknown): T[] => {
+    const has = (card: CardSnapshot, item: T): boolean => part(card).some((one) => key(one) === key(item))
+    const added = part(now).filter((item) => [base, ...known].every((card) => !has(card, item)))
+    const removed = part(base).filter((item) => !has(now, item) && known.every((card) => has(card, item)))
+    if (added.length + removed.length > 0) changed.push(path)
+    return [...part(base).filter((item) => !removed.includes(item)), ...added]
+  }
+  const target: CardSnapshot = { ...base }
+  if (keeps('name', (card) => card.name)) {
+    Object.assign(target, { name: now.name, first_name: now.first_name, last_name: now.last_name })
+  }
+  if (keeps('price', (card) => card.price ?? 0)) target.price = now.price
+  if (keeps('responsible_user_id', (card) => card.responsible_user_id)) {
+    target.responsible_user_id = now.responsible_user_id
+  }
+  if (keeps('status_id', (card) => [card.status_id, card.pipeline_id, card.loss_reason_id ?? null])) {
+    const { status_id, pipeline_id, loss_reason_id } = now
+    Object.assign(target, { status_id, pipeline_id, loss_reason_id })
+  }
+  const ids = new Set([base, ...known, now].flatMap((card) => card.fields.map((field) => field.field_id)))
+  target.fields = [...ids].flatMap((id) => {
+    const isLater = keeps(`fields.${id}`, (card) => sorted(valuesOf(card, id)?.values.map(canonical) ?? []))
+    return valuesOf(isLater ? now : base, id) ?? []
+  })
+  target.tags = list(
+    'tags',
+    (card) => card.tags,
+    (tag) => tag.id,
+  )
+  target.contacts = list('contacts', (card) => card.contacts, same)
+  target.companies = list('companies', (card) => card.companies, same)
+  target.leads = list('leads', (card) => card.leads, same)
+  target.customers = list('customers', (card) => card.customers, same)
+  target.elements = list(
+    'catalog_elements',
+    (card) => card.elements,
+    (element) => element.id,
+  )
+  if (base.files && now.files)
+    target.files = list(
+      'files',
+      (card) => card.files ?? [],
+      (uuid) => uuid,
+    )
+  return { target, changed }
 }
 
 /**

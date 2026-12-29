@@ -1,4 +1,5 @@
 import { afterEach, expect, jest, setSystemTime, test } from 'bun:test'
+import { getEventListeners } from 'node:events'
 
 import { type AmoOptions, type Cached, createAmo, createBudget, createMemoryCache } from '../src/index.ts'
 import { type AmoServer, startAmo } from '../src/test/index.ts'
@@ -264,4 +265,93 @@ test('the memory may be a table of the project; what does not read any more is a
   async function createSecond() {
     return createAmo({ origin: 'https://example.amocrm.ru', tokens: { get: () => 'key' }, fetch: server.fetch, cache })
   }
+})
+
+const oneField = (name: string) => json({ _embedded: { custom_fields: [{ id: 501, name, type: 'text' }] } })
+const never = () => new Promise<Response>(() => {})
+
+test('a list of nought has no fields; forgetting the fields of one kind leaves the others remembered', async () => {
+  const { amo, server } = await start()
+  await expect(amo.directory.fields({ catalog: 0 })).rejects.toMatchObject({ kind: 'invalid' })
+  expect(server.requests).toEqual([])
+  await amo.directory.fields('leads')
+  await amo.directory.fields('contacts')
+  await amo.directory.forget('fields', 'leads')
+  await amo.directory.fields('leads')
+  await amo.directory.fields('contacts')
+  expect(asked(server, 'custom_fields')).toBe(3)
+})
+
+test('a look under a long-lived signal leaves no listener on it and no clock running', async () => {
+  const { server } = await start()
+  const { signal } = new AbortController()
+  const amo = clientOf({ fetch: server.fetch }).with({ signal })
+  jest.useFakeTimers()
+  await amo.directory.field('leads', 501)
+  /* The second look has an answer to fall back on, so it gives amo only two seconds. */
+  later(11 * MINUTE)
+  await amo.directory.field('leads', 501)
+  expect(asked(server, 'custom_fields')).toBe(2)
+  expect(getEventListeners(signal, 'abort')).toEqual([])
+  expect(jest.getTimerCount()).toBe(0)
+})
+
+test('two programs that ask in one millisecond: the answer that came first stays for both', async () => {
+  setSystemTime(new Date(1_800_000_000_000))
+  const cache = createMemoryCache()
+  const gate = Promise.withResolvers<void>()
+  const program = (fetch: () => Promise<Response>) => clientOf({ cache, fetch }).directory
+  const first = program(async () => {
+    await gate.promise
+    return oneField('Older')
+  }).field('leads', 501)
+  expect(await program(async () => oneField('Newer')).field('leads', 501)).toMatchObject({ name: 'Newer' })
+  gate.resolve()
+  expect(await first).toMatchObject({ name: 'Older' })
+  expect(await program(never).field('leads', 501)).toMatchObject({ name: 'Newer' })
+})
+
+test('an answer asked for in the very millisecond of a write may be of before it: it is not kept', async () => {
+  setSystemTime(new Date(1_800_000_000_000))
+  const cache = createMemoryCache()
+  const asking = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  const first = clientOf({
+    cache,
+    fetch: async () => {
+      asking.resolve()
+      await gate.promise
+      return oneField('Older')
+    },
+  }).directory.field('leads', 501)
+  await asking.promise
+  await clientOf({ cache, fetch: never }).directory.forget('fields')
+  gate.resolve()
+  await first
+  /* A program whose queue is closed has only what is remembered to answer with. */
+  const budget = { turn: async () => 60_000, limited: () => {} }
+  const silent = clientOf({ cache, budget, fetch: never }).directory
+  await expect(silent.field('leads', 501)).rejects.toMatchObject({ kind: 'limited' })
+})
+
+test('a look after a write of ours asks anew, even within the millisecond of the question before it', async () => {
+  setSystemTime(new Date(1_800_000_000_000))
+  const asking = Promise.withResolvers<void>()
+  const gate = Promise.withResolvers<void>()
+  let sent = 0
+  const { directory } = clientOf({
+    fetch: async () => {
+      sent += 1
+      asking.resolve()
+      await gate.promise
+      return oneField('Field')
+    },
+  })
+  const before = directory.fields('leads')
+  await asking.promise
+  await directory.forget('fields')
+  const after = directory.fields('leads')
+  gate.resolve()
+  await Promise.all([before, after])
+  expect(sent).toBe(2)
 })

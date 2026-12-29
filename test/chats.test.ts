@@ -247,6 +247,23 @@ test('a wrong secret, an account not connected and writes left off are told apar
   expect((await refusalOf(off.connect({ account_id: ACCOUNT }))).kind).toBe('writes_off')
 })
 
+test('a sender the client has shut out and incoming messages closed for payment are told apart', async () => {
+  const told = (status: number, body: object) => {
+    const amojo = createAmojo({
+      channelId: CHANNEL.id,
+      channelSecret: CHANNEL.secret,
+      fetch: async () => new Response(JSON.stringify(body), { status }),
+      writes: 'on',
+    })
+    return refusalOf(amojo.scope(`${CHANNEL.id}_${ACCOUNT}`).send(message))
+  }
+  expect(await told(403, { message: 'sender blocked by receiver' })).toMatchObject({
+    kind: 'forbidden',
+    faults: [{ path: 'receiver', code: 'blocked_sender' }],
+  })
+  expect((await told(402, { error_type: 'PAYMENT_ERROR', error_code: 402 })).kind).toBe('not_paid')
+})
+
 const hook = JSON.stringify({
   account_id: ACCOUNT,
   time: 1639572261,

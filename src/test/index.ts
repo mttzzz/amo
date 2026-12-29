@@ -7,12 +7,13 @@ import { type Account, type AccountInside, type AccountOptions, createAccount } 
 import type { Reply } from './reply.ts'
 
 export type { Account, AccountOptions, SeenRequest, TrapOptions } from './amo.ts'
+export type { Change } from './watch.ts'
 export { TRAPS, type Trap, type TrapName, type TrapSettings } from './traps.ts'
 export type { TrapOn } from './routes.ts'
 export type { SignIn, SignInSettings } from './sign-in.ts'
 export type * from './types.ts'
 export type { SeedDrive, SeedFile } from './drive.ts'
-export type { FieldInput, Seed, SeedCard, SeedEmbedded, SeedField, SeedPipeline, SeedUnsorted } from './world.ts'
+export type { Seed, SeedCard, SeedEmbedded, SeedField, SeedFieldValue, SeedPipeline, SeedUnsorted } from './world.ts'
 
 export interface StartOptions extends AccountOptions {
   /** A free one by default. */
@@ -90,9 +91,12 @@ const shown = (account: AccountInside): Account => ({
   },
   requests: account.requests,
   trap: account.trap,
+  onChange: account.onChange,
   reset: account.reset,
 })
 
+/** The test server on a free port of 127.0.0.1, in Bun or Node. Node strips no types inside `node_modules`: there the
+ *  package is loaded with `node --import tsx` or bundled into the build. */
 export async function startAmo(options: StartOptions = {}): Promise<AmoServer> {
   const { port = 0, keepAlive = false, ...rest } = options
   const account = createAccount(rest)
@@ -181,6 +185,8 @@ export function createAmoHandler(options: AccountOptions = {}): AmoHandler {
       if (reply.delay) await sleep(reply.delay, undefined, { signal })
       if (reply.drop === 'close') throw new TypeError('the test server has closed the connection')
       if (reply.drop === 'hang') {
+        /* A signal that has fired will not fire again. */
+        signal.throwIfAborted()
         const { promise, reject } = Promise.withResolvers<never>()
         signal.addEventListener('abort', () => reject(signal.reason), { once: true })
         return promise

@@ -1,6 +1,8 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { everyOf } from '../pages.ts'
+import { afterWrite } from '../requests.ts'
+import { softObject } from '../shapes/soft.ts'
 import type { Transport } from '../transport.ts'
 
 /* CARDS READ BACK BY THEIR IDS, with the official lists: amo's word about a write of its page means little. */
@@ -19,6 +21,22 @@ const IDS_AT_ONCE = 250
 
 export const chunksOf = <T>(items: readonly T[], size: number): T[][] =>
   Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size))
+
+/** A write in parts, one after the other. From the second part on something is written: a failure is `unknown_outcome`. */
+export async function inTurn<T>(
+  operation: string,
+  ids: readonly number[],
+  size: number,
+  write: (chunk: number[]) => Promise<T[]>,
+): Promise<T[]> {
+  const found: T[] = []
+  for (const [index, chunk] of chunksOf([...new Set(ids)], size).entries()) {
+    const step = () => write(chunk)
+    // oxlint-disable-next-line no-await-in-loop -- whoever writes in parallel makes amo wait for its own locks
+    found.push(...(index === 0 ? await step() : await afterWrite(operation, step)))
+  }
+  return found
+}
 
 /** Those of the ids that are there, each in the shape asked for; one that cannot be read is a failure. */
 export async function cardsById<T extends { id: number }>(
@@ -43,4 +61,4 @@ export async function cardsById<T extends { id: number }>(
   return found
 }
 
-export const idOnly = z.looseObject({ id: z.int().positive() })
+export const idOnly = softObject({ id: z.int().positive() })

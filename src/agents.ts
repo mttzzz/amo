@@ -1,8 +1,10 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { AmoError } from './errors.ts'
+import { Draft } from './inputs.ts'
 import { everyOf, type ListRequest, type Page, pagesOf } from './pages.ts'
-import { checked, getOne, removeOne, saysNothing, writeMany, writeOne } from './requests.ts'
+import { checked, getNamed, removeOne, saysNothing, writeMany, writeOne } from './requests.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* AGENTS OF AMMA, amoCRM's assistant, and what Kommo's AI agent reads. Both are things an integration makes for itself.
@@ -11,7 +13,7 @@ import type { Transport } from './transport.ts'
    live on a host of Kommo's (`airewriter.kommo.com`): **a key of an amoCRM account is refused there** (403, `forbidden`,
    seen); they are written from the reference and have never been run. */
 
-export const agentShape = z.looseObject({
+export const agentShape = softObject({
   id: z.string().min(1),
   name: z.string(),
   description: z.string(),
@@ -19,13 +21,13 @@ export const agentShape = z.looseObject({
   system_prompt: z.string().optional(),
   ai_instructions: z.string().optional(),
   /** The address of the picture in amoCRM, not the one given. */
-  avatar: z.string().nullish(),
+  avatar: extra(z.string().nullable()),
   /** `S`, `M` or `L`. */
   model_size: z.string(),
-  mcp: z.looseObject({ url: z.string(), transport: z.string(), has_headers: z.boolean() }),
+  mcp: softObject({ url: z.string(), transport: z.string(), has_headers: z.boolean() }),
   is_active: z.boolean(),
   client_uuid: z.string(),
-  created_by: z.int().nullish(),
+  created_by: extra(z.int().nullable()),
   created_at: z.int(),
   updated_at: z.int(),
 })
@@ -108,8 +110,11 @@ const request = (limit = AT_ONCE): ListRequest<Agent> => ({
 
 export function createAgents(transport: Transport): Agents {
   async function createMany(inputs: readonly AgentInput[]): Promise<Agent[]> {
-    const body = inputs.map((input) => checked(ADD, agentInput, input))
-    return writeMany(transport, ADD, { key: 'agents', shape: agentShape, body })
+    const draft = new Draft(ADD)
+    const body = inputs.map((input, place) => draft.read(agentInput, input, inputs.length === 1 ? '' : `${place}.`))
+    draft.finish()
+    const given = body.filter((one) => one !== undefined)
+    return writeMany(transport, ADD, { key: 'agents', shape: agentShape, body: given })
   }
 
   return {
@@ -117,7 +122,7 @@ export function createAgents(transport: Transport): Agents {
     all: () => everyOf(transport, request()),
     async get(id) {
       checkUuid(ONE, id)
-      return getOne(transport, ONE, agentShape, { path: { id } })
+      return getNamed(transport, ONE, agentShape, { path: { id } })
     },
     async create(input) {
       const [agent] = await createMany([input])
@@ -141,11 +146,11 @@ export function createAgents(transport: Transport): Agents {
 /** Where Kommo's AI is; the reference gives no other. */
 export const AI_ORIGIN = 'https://airewriter.kommo.com'
 
-export const aiSourceShape = z.looseObject({
+export const aiSourceShape = softObject({
   id: z.int().positive(),
   name: z.string(),
   updated_at: z.int(),
-  updated_by: z.int().nullish(),
+  updated_by: extra(z.int().nullable()),
   code: z.string().nullish(),
 })
 export type AiSource = z.infer<typeof aiSourceShape>
@@ -204,15 +209,24 @@ const IMPORT = 'POST /api/v2/agent/knowledges/products/import'
 
 /** `transport` goes to `AI_ORIGIN`. */
 export function createAi(transport: Transport): Ai {
-  const add = async <T>(operation: string, shape: z.ZodType<T>, input: unknown) =>
-    writeOne(transport, operation, aiSourceShape, { body: checked(operation, shape, input) })
+  /* The host takes the keys of Kommo alone: a key of amoCRM is not sent there. `transport.origin` is the account's. */
+  function requireKommo(operation: string): void {
+    if (new URL(transport.origin).hostname.endsWith('.kommo.com')) return
+    throw new AmoError('switched_off', { operation, faults: [{ path: 'ai', code: 'switched_off' }] })
+  }
+
+  const add = async <T>(operation: string, shape: z.ZodType<T>, input: unknown) => {
+    requireKommo(operation)
+    return writeOne(transport, operation, aiSourceShape, { body: checked(operation, shape, input) })
+  }
 
   return {
     addText: (input) => add(TEXT, textSource, input),
     addUrl: (input) => add(URL_SOURCE, urlSource, input),
     addFile: (input) => add(FILE, fileSource, input),
     async importProducts() {
-      await writeOne(transport, IMPORT, z.looseObject({ status: z.literal('success') }), {})
+      requireKommo(IMPORT)
+      await writeOne(transport, IMPORT, softObject({ status: z.literal('success') }), {})
     },
   }
 }

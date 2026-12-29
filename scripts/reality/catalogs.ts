@@ -20,9 +20,9 @@ const fieldOf = (type: string) => ({
   ...(type === 'linked_entity' && { search_in: 'contacts' }),
 })
 
-/* The options of an invoice's status are named in the language of the account, the key of its payment page is chance. */
+/* The options of an invoice's own fields are named in the language of the account, the key of its payment page is chance. */
 const kept = (field: Json): unknown[] =>
-  field.field_code === 'BILL_STATUS'
+  field.field_code === 'BILL_STATUS' || field.field_code === 'BILL_VAT_TYPE'
     ? field.values.map((one: Json) => one.enum_code)
     : field.field_code === 'INVOICE_HASH_LINK'
       ? field.values.map((one: Json) => typeof one.value)
@@ -258,8 +258,68 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   tell('the deal with elements', { status: card.status, type: '', body: card.body._embedded.catalog_elements })
   await judge('tied without its list', 'POST', `${deal}/link`, tie({ quantity: 1 }))
   await judge('a quantity of nought', 'POST', `${deal}/link`, tie({ catalog_id: list, quantity: 0 }))
+  await say('tied again without a quantity', 'POST', `${deal}/link`, tie({ catalog_id: list }))
+  await say('the quantity afterwards', 'GET', `${deal}/links`)
   await judge('untied', 'POST', `${deal}/unlink`, tie({ catalog_id: list }))
   await say('no ties', 'GET', `${deal}/links`)
+
+  /* The ties of a card are one page, however many. */
+  const crowd = await ask(
+    'POST',
+    elements,
+    Array.from({ length: 60 }, (_, place) => ({ name: `LIB crowd ${place}` })),
+  )
+  const members: number[] = (crowd.body?._embedded?.elements ?? []).map((member: Json) => member.id)
+  const ties = members.map((id) => ({
+    to_entity_id: id,
+    to_entity_type: 'catalog_elements',
+    metadata: { catalog_id: list },
+  }))
+  await ask('POST', `${deal}/link`, ties)
+  const sixty = await ask('GET', `${deal}/links?limit=10&page=2`)
+  tell('sixty ties', {
+    status: sixty.status,
+    type: '',
+    body: { count: sixty.body?._embedded?.links?.length, next: Boolean(sixty.body?._links?.next) },
+  })
+  await ask('POST', `${deal}/unlink`, ties)
+
+  /* A field of deals over a chain of two lists: the second has to have a field searching the first. */
+  const second = name('<second list>', first(await ask('POST', LISTS, [{ name: 'LIB second' }]), 'catalogs')?.id)
+  await ask('POST', `${LISTS}/${second}/custom_fields`, [
+    { type: 'linked_entity', name: 'LIB parent', code: 'LIB_PARENT', search_in: list },
+  ])
+  const under = name(
+    '<under>',
+    first(await ask('POST', `${LISTS}/${second}/elements`, [{ name: 'LIB under' }]), 'elements')?.id,
+  )
+  const chained = await ask('POST', '/api/v4/leads/custom_fields', [
+    {
+      type: 'chained_list',
+      name: 'LIB chain',
+      chained_lists: [
+        { title: 'A', catalog_id: list },
+        { title: 'B', catalog_id: second, parent_catalog_id: list },
+      ],
+    },
+  ])
+  const chain = name('<chain>', first(chained, 'custom_fields')?.id)
+  const picked = [
+    { catalog_id: list, catalog_element_id: element },
+    { catalog_id: second, catalog_element_id: under },
+  ]
+  await judge('a chain written', 'PATCH', deal, { custom_fields_values: [{ field_id: chain, values: picked }] })
+  const chosen: Json[] = (await ask('GET', deal)).body.custom_fields_values ?? []
+  tell('a chain read', {
+    status: 200,
+    type: '',
+    body: chosen.map((field) => ({ type: field.field_type, values: field.values })),
+  })
+  await judge('a chain under value', 'PATCH', deal, {
+    custom_fields_values: [{ field_id: chain, values: [{ value: picked[0] }] }],
+  })
+  await judge('a chain cleared', 'PATCH', deal, { custom_fields_values: [{ field_id: chain, values: null }] })
+  await ask('DELETE', `/api/v4/leads/custom_fields/${chain}`)
 
   /* An invoice. */
   const billFields: Json[] = (await ask('GET', `${LISTS}/${invoices}/custom_fields?limit=250`)).body._embedded
@@ -316,6 +376,22 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   await shown('a payer that is not', part('PAYER', { entity_id: 1, entity_type: 'contacts' }), 'PAYER')
   await shown('a payer in words', part('PAYER', { name: 'Example Ltd', type: 'legal' }), 'PAYER')
   await shown('a status cleared', { field_id: bill.get('BILL_STATUS')?.id, values: null }, 'BILL_STATUS')
+  /* «VAT on top»: the rate of a line goes into its sum, the sum of the invoice stays the caller's. */
+  const vat = bill.get('BILL_VAT_TYPE')
+  await ask('PATCH', receipt, {
+    custom_fields_values: [{ field_id: vat?.id, values: [{ enum_id: vat?.enums[2].id }] }],
+  })
+  const taxed = { vat_rate_value: 20, vat_rate_id: 1, bonus_points_per_purchase: 3 }
+  await shown(
+    'a line with VAT and points',
+    part('ITEMS', { unit_price: 100, quantity: 2, description: 'v', ...taxed }),
+    'ITEMS',
+  )
+  const lines = (await ask('GET', receipt)).body.custom_fields_values?.find(
+    (field: Json) => field.field_code === 'ITEMS',
+  )
+  await shown('a line written back as read', { field_id: bill.get('ITEMS')?.id, values: lines?.values }, 'ITEMS')
+  await shown('a sum of the caller', part('BILL_PRICE', 5), 'BILL_PRICE')
   const paid = await ask('GET', `${receipt}?with=invoice_link,supplier_field_values`)
   tell('an invoice with all', {
     status: paid.status,
@@ -337,6 +413,7 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   await remove('catalog_elements', supplier, true)
   await remove('catalog_elements', product, true)
   await remove('catalog_elements', 1, true)
+  await remove('catalogs', second, false)
   await remove('catalogs', list, false)
   await remove('catalogs', 1, false)
   await judge('the list is gone', 'GET', at)
@@ -398,6 +475,9 @@ export const catalogs: Section = {
   /* What a run that broke off has left. */
   async cleanUp(real, amo) {
     const { remove } = createPrivate(amo)
+    const fields = (await real.ask('GET', '/api/v4/leads/custom_fields?limit=250')).body
+    for (const field of (fields?._embedded?.custom_fields ?? []) as Json[])
+      if (field.name.startsWith('LIB')) await real.ask('DELETE', `/api/v4/leads/custom_fields/${field.id}`)
     const { body } = await real.ask('GET', `${LISTS}?limit=250`)
     for (const list of body._embedded.catalogs as Json[]) {
       if (list.name.startsWith('LIB')) await remove('catalogs', [list.id])

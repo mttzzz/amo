@@ -28,12 +28,15 @@ What amo's documents do not say, and this library minds for you:
 | `@mttzzz/amo/private`   | what amo's page can and the API cannot: deleting, merging, counting, jobs over many cards                                  | [`private.md`](docs/private.md)         |
 | `@mttzzz/amo/files`     | Drive: uploads part by part, versions, files of cards                                                                      | [`client.md`](docs/client.md)           |
 | `@mttzzz/amo/chats`     | a channel of your own in amo's chats, its signature and its hooks                                                          | [`chats.md`](docs/chats.md)             |
+| `@mttzzz/amo/webhooks`  | what amo sends to you, as typed events; the action of a widget in a pipeline, the block of a bot                           | [`webhooks.md`](docs/webhooks.md)       |
+| `@mttzzz/amo/page`      | the client in amo's own page, for a widget: 9 to about 25 KB, no key                                                       | [`page.md`](docs/page.md)               |
 | `@mttzzz/amo/oauth`     | signing in an integration, one pair of keys among many programs, what amo signs                                            | [`oauth.md`](docs/oauth.md)             |
 | `@mttzzz/amo/test`      | an account of amo with all its traps, on a port or as a function `(Request) => Response`                                   | [`test-server.md`](docs/test-server.md) |
 | `@mttzzz/amo/reference` | every method of the official reference with its types, for `amo.call('GET /api/v4/…')`                                     | [`design.md`](docs/design.md)           |
+| `bunx amo fields`       | the ids of one account's fields, options and stages as a typed file of your project, and `--check` for what has changed    | [`fields-file.md`](docs/fields-file.md) |
 
 `import type { Lead, Contact } from '@mttzzz/amo'` brings the shapes of amo's answers and no code.
 
-It ships as TypeScript sources without a build: Bun runs them as they are, Node 24 needs a bundler or a loader, since it strips no types inside `node_modules`.
+It ships as TypeScript sources with their declarations and without a build. Bun runs them as they are. Node strips no types inside `node_modules`: run it with `node --import tsx`, or bundle the package into your build (esbuild without `--packages=external` for it, Vite SSR as it is).
 
 This is no product of amoCRM or Kommo.

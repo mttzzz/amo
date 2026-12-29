@@ -3,7 +3,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { z } from 'zod'
 
 import { createAmo, createBudget, type Lead, type Page, phonesOf } from '../src/index.ts'
-import { type Changed, changeMany, removeOne, writeMany } from '../src/requests.ts'
+import { type Changed, changeMany, removeMany, removeOne, writeMany } from '../src/requests.ts'
 import { type AmoServer, startAmo } from '../src/test/index.ts'
 import { clientOf, json } from './support.ts'
 
@@ -59,6 +59,23 @@ async function idsOf(pages: AsyncIterable<Page<Pick<Lead, 'id'>>>): Promise<numb
   return ids
 }
 
+test('a key that amo adds to an answer comes through, also inside what is linked', async () => {
+  const card = {
+    id: 1,
+    name: 'Deal',
+    responsible_user_id: 1,
+    created_at: AT,
+    updated_at: AT,
+    pipeline_id: 1,
+    status_id: 142,
+    custom_fields_values: null,
+    added_later: 'kept',
+    _embedded: { tags: [{ id: 2, name: 'tag', added_later: 'kept' }] },
+  }
+  const lead = await clientOf({ fetch: async () => json(card) }).leads.get(1)
+  expect(lead as unknown).toMatchObject(card)
+})
+
 test('nothing found is null, an empty list and an empty map', async () => {
   const { amo } = await start()
   expect(await amo.leads.get(1)).toBeNull()
@@ -72,6 +89,8 @@ test('an id of nought is refused: amo would answer with the list of all deals', 
   await expect(amo.leads.update(0, { price: 1 })).rejects.toMatchObject({ kind: 'invalid' })
   await expect(amo.leads.byIds([1, 0])).rejects.toMatchObject({ kind: 'invalid' })
   await expect(amo.leads.link(0, { contacts: [5] })).rejects.toMatchObject({ kind: 'invalid' })
+  /* Nor is a number that JavaScript has rounded anybody's id. */
+  await expect(amo.leads.get(2 ** 53)).rejects.toMatchObject({ kind: 'invalid' })
   expect(() => amo.leads.notes(0)).toThrow('invalid')
   expect(server.requests).toEqual([])
 })
@@ -263,6 +282,18 @@ const price = (id: number) => ({ id, price: 1 })
 const written = (...ids: number[]) => json({ _embedded: { leads: ids.map((id) => ({ id, updated_at: 7 })) } })
 const outcomes = async (changes: Promise<Changed[]>) => (await changes).map(({ outcome }) => outcome)
 
+test('several are taken away once each; a refusal that names a stranger is no word about ours', async () => {
+  const { transport, sent } = answering(json({ errors: { 999: 'Source not found' } }, 400))
+  const removal = removeMany(transport, 'DELETE /api/v4/sources', [5, 5])
+  await expect(removal).rejects.toMatchObject({ kind: 'not_found' })
+  expect(sent).toEqual([[{ id: 5 }]])
+})
+
+test('a 404 where amo says 204 of what is not there is a fault of amo, not «there is none»', async () => {
+  const amo = clientOf({ fetch: async () => json({ detail: 'Entity not found' }, 404) })
+  await expect(amo.tasks.get(1)).rejects.toMatchObject({ kind: 'unavailable', status: 404 })
+})
+
 test('several changes are told one by one, in the order they were given', async () => {
   const { transport, sent } = answering(written(2))
   const changes = await changeMany(transport, EDIT, { key: 'leads', body: [price(1), price(2), { id: 3 }] })
@@ -309,6 +340,18 @@ test.each<[string, object, Changed['outcome'][]]>([
   const body = [price(1), price(2), price(3)]
   expect(await outcomes(changeMany(transport, EDIT, { key: 'leads', body }))).toEqual(expected)
   expect(sent).toHaveLength(1)
+})
+
+test('over the plan a change of several refuses every deal by name, a change of one says so by its kind', async () => {
+  const { amo, server } = await start({ leads: many(2) })
+  server.trap('over_plan')
+  const several = amo.leads.updateMany([
+    { id: 1, price: 5 },
+    { id: 2, price: 5 },
+  ])
+  expect(await outcomes(several)).toEqual(['refused', 'refused'])
+  await expect(amo.leads.update(1, { price: 5 })).rejects.toMatchObject({ kind: 'over_plan' })
+  expect(server.world.leads.get(1)?.price).not.toBe(5)
 })
 
 test('where one refused stops all, the others are sent once more without him', async () => {
@@ -412,6 +455,28 @@ test('an incoming request: added, found, accepted by nothing but its own way', a
   expect(await amo.unsorted.accept(uid)).toMatchObject({ lead_id })
   expect(await amo.unsorted.get(uid)).toBeNull()
   await expect(amo.unsorted.accept(uid)).rejects.toMatchObject({ kind: 'not_found' })
+})
+
+test('a client who comes again keeps his card: his request is tied to it by its id', async () => {
+  const { amo, server } = await start()
+  const [contact, company] = [
+    await amo.contacts.create({ name: 'Known' }),
+    await amo.companies.create({ name: 'Firm' }),
+  ]
+  const [people, firms] = [server.world.contacts.size, server.world.companies.size]
+  const known = { contact: { id: contact.id }, company: { id: company.id } }
+  const { uid, lead_id, contact_id } = await amo.unsorted.addForm(form('request-1', known))
+  expect(contact_id).toBe(contact.id)
+  const lead = await amo.leads.get(lead_id ?? 0, { with: ['contacts'] })
+  expect(lead?._embedded.contacts).toMatchObject([{ id: contact.id }])
+  expect(lead?._embedded.companies).toMatchObject([{ id: company.id }])
+  await amo.unsorted.decline(uid)
+  expect((await amo.contacts.get(contact.id))?.name).toBe('Known')
+  /* Nobody of that number: nothing is made. */
+  const stranger = amo.unsorted.addForm(form('request-2', { contact: { id: 999_999 } }))
+  await expect(stranger).rejects.toMatchObject({ kind: 'not_found' })
+  expect([server.world.contacts.size, server.world.companies.size]).toEqual([people, firms])
+  expect(server.world.unsorted.size).toBe(0)
 })
 
 test('a request whose answer was lost is sent again and found, not doubled', async () => {

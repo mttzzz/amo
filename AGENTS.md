@@ -20,6 +20,9 @@ Code, comments, tests, fixtures, documents, `CHANGELOG.md` and commit messages s
 ## Checks
 
 - `bun run fmt:check`, `lint`, `typecheck`, `bun test`, the same meaning as in every project: rules and versions as in `@mttzzz/nuxt-stack`, `docs/checks.md`.
+- A push runs format, lint and types first (`lefthook.yml`; `lefthook install` once in a new checkout).
+- **`types/` is what a project reads instead of the sources** (`docs/design.md`): after a change of what an entry exports, or of a comment on it, `bun run types`, and the folder goes into the same commit, never edited by hand. `bun run types:check` tells when it is behind.
+- **The suite runs twice:** `bun run test`, and `bun run test:page` with the light checks a web page gets instead of zod (`src/page/zod.ts`). What a page can load is held to Chrome 109 and to its weight by `test/page.test.ts`.
 - **A safeguard is proven by breaking it:** take it out and see the test go red.
 - **Tests talk only to `/test`.** The real amo is asked by one script, only in a technical account, and never writes anywhere else.
 - Before the first users: the same scenarios run in Bun and in Node.

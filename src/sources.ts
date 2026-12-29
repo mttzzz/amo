@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { AmoError, type Fault } from './errors.ts'
 import { everyOf } from './pages.ts'
@@ -14,6 +14,8 @@ import {
   writeMany,
   writeOne,
 } from './requests.ts'
+import { selfLinks } from './shapes/common.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* SOURCES: the ways in of an integration's chats and incoming requests, each tied to a pipeline. Only an integration with a
@@ -21,21 +23,24 @@ import type { Transport } from './transport.ts'
 
 const id = z.int().positive()
 
-const serviceShape = z.looseObject({
+const serviceShape = softObject({
   type: z.string(),
   params: z.unknown().optional(),
-  pages: z.array(z.looseObject({ id: z.string(), name: z.string().nullish(), link: z.string().nullish() })).optional(),
+  pages: z.array(softObject({ id: z.string(), name: z.string().nullish(), link: z.string().nullish() })).optional(),
 })
 
-export const sourceShape = z.looseObject({
+export const sourceShape = softObject({
   id,
   name: z.string(),
   pipeline_id: id,
   external_id: z.string(),
   /** At most one of the integration's: a new one takes the mark from the old. */
   default: z.boolean().optional(),
-  origin_code: z.string().nullish(),
+  origin_code: extra(z.string().nullable()),
   services: z.array(serviceShape).optional(),
+  is_error: extra(z.boolean()),
+  supports_comments: extra(z.boolean()),
+  _links: selfLinks,
 })
 export type Source = z.infer<typeof sourceShape>
 

@@ -396,7 +396,8 @@ export function planCard(ctx: Ctx, plan: Plan): Planned {
       Object.assign(card, patch, place)
       card.custom_fields_values = fields
       card._embedded.tags = tags()
-      card.updated_at = (patch.updated_at as number) ?? now
+      /* A deal takes no `updated_at` of the writer; a contact keeps one it is born with. */
+      card.updated_at = current || lead ? now : ((patch.updated_at as number) ?? now)
       card.updated_by = (patch.updated_by as number) ?? 0
       if (lead) card.name ||= unnamed(id)
       if (type === 'contacts') {
@@ -418,7 +419,7 @@ export function planCard(ctx: Ctx, plan: Plan): Planned {
       cardsOf(ctx, type).set(id, card)
 
       const ref = { type, id }
-      if (!current) emit(world, `${ONE[type].toLowerCase()}_added`, ref, now)
+      if (!current) emit(world, `${ONE[type].toLowerCase()}_added`, ref, card.created_at)
       if (lead) {
         const deal = card as Lead
         const closed = CLOSED_STATUSES.includes(deal.status_id)

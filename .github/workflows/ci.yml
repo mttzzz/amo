@@ -29,5 +29,7 @@ jobs:
       - run: bun run fmt:check
       - run: bun run lint
       - run: bun run typecheck
+      - run: bun run types:check
       - run: bun run test
+      - run: bun run test:page
       - run: node test/node/server.ts

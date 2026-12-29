@@ -3,7 +3,10 @@
 export type EntityType = 'leads' | 'contacts' | 'companies'
 
 export interface FieldValue {
+  /** Absent of a chain of lists, which has the two ids instead. */
   value: unknown
+  catalog_id?: number
+  catalog_element_id?: number
   enum_id?: number
   enum_code?: string | null
 }
@@ -547,7 +550,7 @@ export interface AmoEvent {
   id: string
   type: string
   entity_id: number
-  entity_type: 'lead' | 'contact' | 'company' | 'customer' | 'task'
+  entity_type: 'lead' | 'contact' | 'company' | 'customer' | 'task' | 'catalog_element'
   created_by: number
   created_at: number
   value_after: unknown[]
@@ -611,6 +614,8 @@ export interface Drive {
   max_file_size: number
   max_part_size: number
   lastId: number
+  /** The tokens amo's page has been given for Drive, each with the second it dies in. */
+  pageTokens: Map<string, number>
 }
 
 export interface World {

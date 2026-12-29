@@ -80,6 +80,7 @@ export function createUnsorted(ctx: Ctx, category: 'forms' | 'sip'): Reply {
   const faults: ItemErrors[] = []
   const seen = new Set<string>()
   let duplicated = false
+  let hasStranger = false
 
   const planned = items.map((item, index) => {
     const errors: FieldError[] = []
@@ -120,10 +121,13 @@ export function createUnsorted(ctx: Ctx, category: 'forms' | 'sip'): Reply {
     const tied = (['contacts', 'companies'] as const).map((type) => {
       const input = first(inside[type])
       if (Object.keys(input).length === 0) return undefined
+      if ((inside[type] as unknown[]).length > 1) fail(errors, 'TooMany', `_embedded.${type}`)
       const ref = { type, id: Number(input.id) }
-      if (input.id !== undefined && exists(world, ref)) return { type, apply: () => ref.id, made: false }
-      const { id: _id, ...fresh } = input
-      const card = plan(type, fresh)
+      if (input.id !== undefined) {
+        hasStranger ||= !exists(world, ref)
+        return { type, apply: () => ref.id, made: false }
+      }
+      const card = plan(type, input)
       return { type, apply: () => card.apply().id, made: true }
     })
     if (errors.length > 0) faults.push({ request_id: requestId(item, index), errors })
@@ -131,6 +135,7 @@ export function createUnsorted(ctx: Ctx, category: 'forms' | 'sip'): Reply {
   })
   if (faults.length > 0) return refused(faults)
   if (duplicated) return problem(400, 'Duplicated data')
+  if (hasStranger) return problem(400, 'Can not found linked entities by id')
 
   const made = planned.map(({ item, index, deal, tied, uid, createdAt, pipeline, incoming, metadata }) => {
     const { id: leadId } = deal.apply()

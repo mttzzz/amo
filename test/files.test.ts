@@ -244,6 +244,7 @@ describe('files of the account', () => {
     expect(await names({ size: { from: 3, to: 10 } })).toEqual(['offer'])
     expect(await names({ date: { from: 1_799_000_100, to: 1_799_000_100 } })).toEqual(['photo'])
     expect(await names({ created_by: [-1] })).toEqual(['photo'])
+    expect(await names({ created_by: -1 })).toEqual(['photo'])
     expect(await names({ uuid: [OFFER, OLD] })).toEqual(['offer'])
     expect(await names({ deleted: true })).toEqual(['old'])
     expect(await names({ deleted: false, source_id: 5 })).toEqual([])
@@ -345,6 +346,29 @@ describe('files of cards', () => {
     await card.detach([OFFER])
     expect((await card.all()).map(({ file_uuid }) => file_uuid)).toEqual([PHOTO])
     expect(await files.links(OFFER)).toEqual([])
+  })
+
+  test('a tie amo holds in capitals is the file it names: one spelling, no card lost', async () => {
+    const uuid = 'abcdef00-0000-4000-8000-000000000001'
+    const { server, files } = await start({
+      leads: [{ id: 10 }],
+      contacts: [{ id: 20 }],
+      drive: { files: [{ uuid, name: 'a.txt', cards: [{ entity: 'contacts', id: 20 }] }] },
+    })
+    /* A program beside us has sent capitals, and this time amo has tied them. */
+    server.world.drive.ties.push({ entity: 'leads', entity_id: 10, file_uuid: uuid.toUpperCase(), id: 1000 })
+    const card = files.of('leads', 10)
+    expect((await card.all()).map(({ file_uuid }) => file_uuid)).toEqual([uuid])
+    const linked = await files.linksOf([uuid])
+    expect([...linked.keys()]).toEqual([uuid])
+    expect(
+      linked
+        .get(uuid)
+        ?.map(({ id }) => id)
+        .toSorted(),
+    ).toEqual([10, 20])
+    await card.detach([uuid])
+    expect(await card.all()).toEqual([])
   })
 
   test('202 proves nothing: what the card does not show is unknown_outcome', async () => {

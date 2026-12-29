@@ -1,5 +1,6 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
+import { softObject } from '../shapes/soft.ts'
 import type { Scalar } from '../transport.ts'
 import type { CardSnapshot, Mergeable } from './merge-card.ts'
 import { idShape, mapOf, unescaped } from './shapes.ts'
@@ -26,8 +27,8 @@ export const infoShape = z.object({
   status: z.literal('success'),
   response: z.object({
     elements: z.array(idShape),
-    controls: mapOf(z.looseObject({ name: z.string(), object: z.string() })),
-    compare_values: mapOf(mapOf(z.looseObject({ values: z.unknown() }))),
+    controls: mapOf(softObject({ name: z.string(), object: z.string() })),
+    compare_values: mapOf(mapOf(softObject({ values: z.unknown() }))),
   }),
 })
 export type MergeInfo = z.infer<typeof infoShape>['response']
@@ -47,8 +48,9 @@ function winner(
   preferred: number | undefined,
   has: (card: CardSnapshot) => boolean,
 ): CardSnapshot {
+  /* A card that is named wins with what it holds, nought and nothing too. */
   const order = ordered(cards, preferred)
-  return order.find(has) ?? order[0]!
+  return (preferred === undefined ? order.find(has) : undefined) ?? order[0]!
 }
 
 const united = <T>(lists: readonly (readonly T[])[], key: (item: T) => unknown): T[] => {
@@ -61,7 +63,8 @@ function winners(cards: readonly CardSnapshot[], prefer: MergePrefer) {
   return {
     name: winner(cards, prefer.name, (card) => Boolean(card.name)),
     price: winner(cards, prefer.price, (card) => Boolean(card.price)),
-    status: winner(cards, prefer.status, (card) => card.responsible_user_id !== 0),
+    /* Any deal's stage will do: one among the incoming requests is not merged. */
+    status: winner(cards, prefer.status, () => true),
     responsible: winner(cards, prefer.responsible_user_id, (card) => card.responsible_user_id !== 0),
     company: winner(cards, prefer.company, (card) => card.companies.length > 0),
     created: winner(cards, prefer.created_at, () => true),
@@ -91,6 +94,8 @@ export function expectedCard(what: Mergeable, cards: readonly CardSnapshot[], pr
   return {
     id: survivor!.id,
     name: won.name.name,
+    first_name: won.name.first_name,
+    last_name: won.name.last_name,
     price: won.price.price,
     status_id: won.status.status_id,
     pipeline_id: won.status.pipeline_id,
@@ -107,6 +112,11 @@ export function expectedCard(what: Mergeable, cards: readonly CardSnapshot[], pr
     ),
     leads: united(
       cards.map((card) => card.leads),
+      (id) => id,
+    ),
+    main_contact: survivor!.main_contact ?? cards.find((card) => card.main_contact !== undefined)?.main_contact,
+    customers: united(
+      cards.map((card) => card.customers),
       (id) => id,
     ),
     /* A company has no companies; a deal and a contact one. */
@@ -126,7 +136,7 @@ export function expectedCard(what: Mergeable, cards: readonly CardSnapshot[], pr
 
 /** What of this card stands in `info` under this key. A chain of lists is told in another shape, and is written after. */
 function valuesOf(info: MergeInfo, key: string, card: number): string[] {
-  const values = z.array(z.looseObject({ value: z.unknown() })).safeParse(info.compare_values[key]?.[card]?.values)
+  const values = z.array(softObject({ value: z.unknown() })).safeParse(info.compare_values[key]?.[card]?.values)
   return (values.data ?? []).flatMap(({ value }) => {
     if (typeof value === 'object' && value !== null) return Object.keys(value)
     /* amo writes the name, and the values that are objects (a phone, an address by parts, a legal entity), as HTML;

@@ -1,12 +1,13 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import { type Budget, createBudget, type Priority } from '../budget.ts'
 import { AmoError, isAmoError } from '../errors.ts'
 import type { Page } from '../pages.ts'
 import { checked } from '../requests.ts'
+import { extra, softObject } from '../shapes/soft.ts'
 import {
   type AmoFetch,
   type Answer,
@@ -241,15 +242,29 @@ export type ChatTyping = z.input<typeof typingInput>
 export type ChatReaction = z.input<typeof reactionInput>
 export type ChatDeliveryStatus = z.input<typeof statusInput>
 
-const connectionShape = z.looseObject({ account_id: z.string(), scope_id: z.string() })
+const connectionShape = softObject({
+  account_id: z.string(),
+  scope_id: z.string(),
+  title: extra(z.string()),
+  hook_api_version: extra(z.string()),
+  is_time_window_disabled: extra(z.boolean()),
+})
 export type ChatConnection = z.infer<typeof connectionShape>
-const chatShape = z.looseObject({
+const chatShape = softObject({
   id: z.string(),
-  user: z.looseObject({ id: z.string(), client_id: z.string().optional() }),
+  user: softObject({
+    id: z.string(),
+    client_id: z.string().optional(),
+    name: extra(z.string()),
+    avatar: extra(z.string()),
+    phone: extra(z.string()),
+    email: extra(z.string()),
+    profile_link: extra(z.string()),
+  }),
 })
 export type CreatedChat = z.infer<typeof chatShape>
-const sentShape = z.looseObject({
-  new_message: z.looseObject({
+const sentShape = softObject({
+  new_message: softObject({
     /** Of amo. */
     msgid: z.string(),
     /** Yours. */
@@ -261,24 +276,24 @@ const sentShape = z.looseObject({
 })
 export type SentChatMessage = z.infer<typeof sentShape>['new_message']
 
-const person = z.looseObject({ id: z.string(), client_id: z.string().optional(), name: z.string().optional() })
-export const historyMessageShape = z.looseObject({
+const person = softObject({ id: z.string(), client_id: z.string().optional(), name: z.string().optional() })
+const historyMessageShape = softObject({
   timestamp: z.int(),
-  msec_timestamp: z.int().optional(),
+  msec_timestamp: extra(z.int()),
   sender: person,
   receiver: person.optional(),
-  message: z.looseObject({
+  message: softObject({
     id: z.string(),
     client_id: z.string().optional(),
     type: z.string(),
     text: z.string().optional(),
     media: z.string().optional(),
     file_name: z.string().optional(),
-    file_size: z.int().optional(),
+    file_size: extra(z.int()),
   }),
 })
 export type HistoryMessage = z.infer<typeof historyMessageShape>
-const historyShape = z.looseObject({ messages: z.array(z.unknown()) })
+const historyShape = softObject({ messages: z.array(z.unknown()) })
 
 /** The chats of one account connected to the channel. */
 export interface ChatScope {

@@ -1,6 +1,7 @@
 import { afterEach, expect, jest, test } from 'bun:test'
+import { getEventListeners } from 'node:events'
 
-import { AmoError, type AmoOptions, createAmo, isAmoError, type Observation } from '../src/index.ts'
+import { AmoError, type AmoOptions, createAmo, createBudget, isAmoError, type Observation } from '../src/index.ts'
 import { type AmoServer, startAmo } from '../src/test/index.ts'
 import { clientOf, flush, json, ORIGIN, pass, refusalOf } from './support.ts'
 
@@ -130,13 +131,57 @@ test('a write is repeated after every sign that it never left, and not against t
     )
     return `${told} after ${sent}`
   }
-  const codes = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH']
-  codes.push('ERR_PROXY_TUNNEL', 'UND_ERR_CONNECT_TIMEOUT')
+  const codes = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ERR_PROXY_TUNNEL', 'UND_ERR_CONNECT_TIMEOUT']
   expect(await Promise.all(codes.map((code) => sends(wrapped(code))))).toEqual(codes.map(() => 'done after 2'))
+  /* These two may come from a connection that stood already. */
+  for (const code of ['EHOSTUNREACH', 'ENETUNREACH']) {
+    expect(await sends(Object.assign(new Error(code), { code, syscall: 'connect' }))).toBe('done after 2')
+    expect(await sends(Object.assign(new Error(code), { code, syscall: 'read' }))).toBe('unknown_outcome after 1')
+  }
   expect(await sends(wrapped('ECONNRESET'))).toBe('unknown_outcome after 1')
   /* A chain of exits: an earlier one may have carried it, whatever the last one says. */
   const chain = Object.assign(wrapped('ECONNREFUSED'), { neverSent: false })
   expect(await sends(chain)).toBe('unknown_outcome after 1')
+})
+
+test('a write amo has answered is not sent again, whatever becomes of the rest of its answer', async () => {
+  let sent = 0
+  const amo = clientOf({
+    fetch: async () => {
+      sent += 1
+      const broken = Object.assign(new Error('gone'), { code: 'ECONNREFUSED' })
+      return new Response(new ReadableStream({ pull: (controller) => controller.error(broken) }))
+    },
+  })
+  await expect(amo.leads.update(1, { price: 1 })).rejects.toMatchObject({ kind: 'unknown_outcome', status: 200 })
+  expect(sent).toBe(1)
+})
+
+test('a good key is not exchanged because the account is silent, unpaid or closed', async () => {
+  const after = async (account: number) => {
+    const renewed: string[] = []
+    const amo = clientOf({
+      tokens: { get: () => 'good', renew: (stale) => (renewed.push(stale), 'new') },
+      fetch: async (url) => {
+        const status = url.endsWith('/account') ? account : 401
+        return Response.json({ title: 'x', status, detail: 'x' }, { status })
+      },
+    })
+    const { kind } = await refusalOf(amo.with({ attempts: 1 }).leads.get(1))
+    return [kind, renewed.length]
+  }
+  expect(await after(502)).toEqual(['unavailable', 0])
+  expect(await after(429)).toEqual(['limited', 0])
+  expect(await after(402)).toEqual(['not_paid', 0])
+  expect(await after(403)).toEqual(['blocked', 0])
+  expect(await after(401)).toEqual(['unauthorized', 1])
+})
+
+test('a store of keys that hangs does not outlast the deadline of the caller', async () => {
+  const amo = clientOf({ tokens: { get: () => new Promise<string>(() => {}) } })
+  const hasty = amo.with({ signal: AbortSignal.timeout(20) })
+  await expect(hasty.leads.get(1)).rejects.toMatchObject({ name: 'TimeoutError' })
+  await expect(hasty.leads.update(1, { price: 1 })).rejects.toMatchObject({ name: 'TimeoutError' })
 })
 
 test('a read is asked again after 0.3 and 1 s, each time with the key of that moment', async () => {
@@ -692,6 +737,8 @@ test('a refusal is called by what has arrived of it', async () => {
   expect((await save(cut(402))).kind).toBe('not_paid')
   expect((await save(cut(403))).kind).toBe('forbidden')
   expect((await save(cut(400))).kind).toBe('unknown_outcome')
+  /* The reason of a lost body is told: it is what a log has to go on. */
+  expect(await save(cut(502))).toMatchObject({ kind: 'unknown_outcome', status: 502, reason: 'Error' })
   expect((await save(new Response('<html>nginx</html>', { status: 404 }))).kind).toBe('unknown_outcome')
   /* By the code alone, whatever a server in front writes. */
   for (const status of [302, 408, 500]) {
@@ -769,6 +816,21 @@ test('the present address is asked at the home of the account, believed only if 
   const zoned = await movedTo(ORIGIN, 'example.amocrm.com', `head.${claims}.sign`)
   expect(zoned).toEqual(['moved', 'https://example.amocrm.com', 'https://www.amocrm.com'])
   expect(await movedTo(ORIGIN)).toEqual(['moved', undefined, home])
+  /* A server of the project's own (a test server) has a key that is nothing to amo: it is asked itself. */
+  const own = 'http://127.0.0.1:5000'
+  expect(await movedTo(own, 'other.amocrm.ru')).toEqual(['moved', 'https://other.amocrm.ru', own])
+  /* A deadline that is over by the time of the question holds the question too. */
+  const stop = new AbortController()
+  let isHeld = false
+  const late = clientOf({
+    fetch: async (url, init) => {
+      if (url.includes('/oauth2/')) isHeld = init.signal?.aborted === true
+      else stop.abort()
+      return new Response('', { status: 401, headers: { 'x-error': 'Account not found' } })
+    },
+  })
+  await refusalOf(late.with({ signal: stop.signal }).leads.get(1))
+  expect(isHeld).toBeTrue()
 })
 
 test('isAmoError narrows to the kinds asked for and leaves the rest an AmoError', () => {
@@ -793,6 +855,21 @@ test('every attempt is observed, with its place in the queue', async () => {
   for (const { ms, waitedMs } of seen) expect(Math.min(ms, waitedMs)).toBeGreaterThanOrEqual(0)
 })
 
+/* amo compresses only for who asks: nine times less to carry. The runtime asks, and no header of ours may say otherwise. */
+test('amo is asked to compress its answers', async () => {
+  let encodings = ''
+  using server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      encodings = request.headers.get('accept-encoding') ?? ''
+      return Response.json({})
+    },
+  })
+  const amo = createAmo({ origin: server.url.origin, tokens: { get: () => 'key' } })
+  await amo.transport.send('GET /api/v4/account')
+  expect(encodings).toContain('gzip')
+})
+
 test('any other method goes the same way', async () => {
   const { amo, server } = await start()
   server.trap('unavailable', { on: 'GET /api/v4/leads/pipelines/{id}', times: 1 })
@@ -813,4 +890,274 @@ test('any other method goes the same way', async () => {
   expect(urls).toEqual([`${ORIGIN}/api/v4/leads/unsorted/..%2F..%2Fcontacts%3Fx%3D1`])
   await expect(amo.call('GET /api/v4/users/{id}', JSON.parse('{ "path": {} }'))).rejects.toThrow(TypeError)
   expect(() => clientOf({ origin: `${ORIGIN}/` })).toThrow(TypeError)
+})
+
+/* An account that has changed its address: whoever asks at the former one hears so, and amo's common host tells the new one. */
+const MOVED = 'https://other.amocrm.ru'
+const DRIVE = 'https://drive-a.amocrm.ru'
+function movedAccount() {
+  const urls: string[] = []
+  const fetch = async (url: string) => {
+    urls.push(url)
+    if (url.includes('/oauth2/')) return json({ domain: 'other.amocrm.ru' })
+    if (url.startsWith(ORIGIN)) return new Response('', { status: 401, headers: { 'x-error': 'Account not found' } })
+    return json({})
+  }
+  return { urls, fetch }
+}
+
+test('a client follows its account to a new address and stays there; the store may be a class', async () => {
+  class Store {
+    origin = ORIGIN
+    get() {
+      return { key: 'key', origin: this.origin }
+    }
+    renew() {
+      return null
+    }
+    move(to: string) {
+      this.origin = to
+    }
+  }
+  const store = new Store()
+  const { urls, fetch } = movedAccount()
+  const amo = clientOf({ tokens: store, fetch })
+  await amo.transport.send('GET /api/v4/account')
+  expect(store.origin).toBe(MOVED)
+  urls.length = 0
+  await amo.transport.with({ timeoutsMs: [1000] }).send('GET /api/v4/account')
+  /* Another host of amo stays itself, wherever the account lives. */
+  await amo.transport.with({ origin: DRIVE }).send('GET /v1.0/files')
+  await clientOf({ fetch }).transport.with({ origin: DRIVE }).send('GET /v1.0/files')
+  expect(urls).toEqual([`${MOVED}/api/v4/account`, `${DRIVE}/v1.0/files`, `${DRIVE}/v1.0/files`])
+})
+
+test('a move nobody can write down is `moved`, told once; a key refused before it does not change that', async () => {
+  const { urls, fetch } = movedAccount()
+  const get = () => ({ key: 'key', origin: ORIGIN })
+  for (const tokens of [{ get }, { get, move: () => {} }]) {
+    urls.length = 0
+    const refusal = await refusalOf(clientOf({ tokens, fetch }).transport.send('GET /api/v4/leads'))
+    expect(refusal).toMatchObject({ kind: 'moved', movedTo: MOVED })
+    expect(urls).toHaveLength(2)
+  }
+  let isGone = false
+  const amo = clientOf({
+    fetch: async (url, init) => {
+      if (isGone) return fetch(url)
+      return url.endsWith(ACCOUNT) && init.method === 'GET' ? json({}) : json({}, 401)
+    },
+  })
+  const refused = await refusalOf(amo.transport.send('GET /api/v4/leads'))
+  expect(refused).toMatchObject({ kind: 'forbidden', reason: 'the key is good' })
+  isGone = true
+  expect(await refusalOf(amo.transport.send('GET /api/v4/leads'))).toMatchObject({ kind: 'moved', movedTo: MOVED })
+})
+
+test('a link is asked as it is: no key, no person, no page header, and its refusal says nothing of the account', async () => {
+  const sent: [string, Record<string, string>][] = []
+  const tokens = {
+    get: (): string => {
+      throw new Error('there are no keys')
+    },
+  }
+  const amo = clientOf({
+    tokens,
+    fetch: async (url, init) => {
+      sent.push([url, Object.fromEntries(new Headers(init.headers))])
+      return new Response('', { status: 401, headers: { 'x-error': 'Account not found' } })
+    },
+  })
+  const url = 'https://storage.example.com/file'
+  const refusal = await refusalOf(amo.with({ asUser: 7 }).transport.send('GET /download', { url }))
+  expect(refusal.kind).toBe('unauthorized')
+  expect(sent).toEqual([[url, { accept: 'application/json' }]])
+})
+
+test('a host with a token of its own: its refusal says nothing of the account, and the token is exchanged once', async () => {
+  const urls: string[] = []
+  let status = 403
+  let renewals = 0
+  const amo = clientOf({
+    fetch: async (url) => {
+      urls.push(url)
+      return json({}, status)
+    },
+  })
+  const drive = amo.transport.with({
+    origin: DRIVE,
+    keyHeader: 'x-auth-token',
+    tokens: { get: () => 'token', renew: () => `token-${(renewals += 1)}` },
+  })
+  await expect(drive.send('GET /v1.0/files')).rejects.toMatchObject({ kind: 'forbidden' })
+  status = 401
+  await expect(drive.send('GET /v1.0/files')).rejects.toMatchObject({ kind: 'unauthorized' })
+  expect(renewals).toBe(1)
+  expect(urls).toEqual(Array.from({ length: 3 }, () => `${DRIVE}/v1.0/files`))
+})
+
+test('what fails before a write leaves is told as it is, and nothing is sent', async () => {
+  let sent = 0
+  const fetch = async () => {
+    sent += 1
+    return json({})
+  }
+  const broken = clientOf({ fetch, tokens: { get: () => 'key\n' } }).transport
+  await expect(broken.send('POST /api/v4/leads', { body: [] })).rejects.toMatchObject({ kind: 'unauthorized' })
+  const signed = clientOf({ fetch }).transport.with({
+    sign: () => {
+      throw new Error('no secret')
+    },
+  })
+  await expect(signed.send('POST /api/v4/leads', { body: [] })).rejects.toThrow('no secret')
+  /* The deadline comes between the turn in the queue and the sending. */
+  const stop = new AbortController()
+  const budget = {
+    turn: async () => {
+      stop.abort(new Error('mine'))
+      return 0
+    },
+    limited: () => {},
+  }
+  const late = clientOf({ fetch, budget }).with({ signal: stop.signal })
+  await expect(late.transport.send('POST /api/v4/leads', { body: [] })).rejects.toThrow('mine')
+  expect(sent).toBe(0)
+})
+
+test('a deadline is heard wherever the request waits: the exchange of a key, the queue, the pause', async () => {
+  const reason = new Error('mine')
+  const heard = async (asking: Promise<unknown>) => {
+    await flush()
+    expect(Bun.peek.status(asking)).toBe('rejected')
+    await expect(asking).rejects.toBe(reason)
+  }
+  jest.useFakeTimers()
+  const budget = createBudget({ perSecond: 1 })
+  const queued = new AbortController()
+  const slow = clientOf({ budget, fetch: async () => json({}) })
+  await slow.transport.send('GET /api/v4/account')
+  const second = slow.with({ signal: queued.signal }).transport.send('GET /api/v4/account')
+  await flush()
+  queued.abort(reason)
+  await heard(second)
+  const exchange = new AbortController()
+  const hangs = clientOf({
+    tokens: { get: () => 'key', renew: () => new Promise<string>(() => {}) },
+    fetch: async () => json({}, 401),
+  })
+  const renewing = hangs.with({ signal: exchange.signal }).transport.send('GET /api/v4/account')
+  await flush()
+  exchange.abort(reason)
+  await heard(renewing)
+  /* Over while the answer was on its way: there is no pause to sit out. */
+  const pause = new AbortController()
+  const busy = clientOf({
+    fetch: async () => {
+      pause.abort(reason)
+      return json({}, 503)
+    },
+  })
+  await heard(busy.with({ signal: pause.signal }).transport.send('GET /api/v4/account'))
+  /* And one that is over before the call is heard by a store that would never answer. */
+  const never = clientOf({ tokens: { get: () => new Promise<string>(() => {}) } })
+  await heard(never.with({ signal: AbortSignal.abort(reason) }).transport.send('GET /api/v4/account'))
+})
+
+/* A job may make thousands of requests under one signal: what each leaves on it is never collected. */
+test('what is done under one signal leaves no listener on it and no clock running', async () => {
+  jest.useFakeTimers()
+  const { signal } = new AbortController()
+  const answers = [
+    () => json({}),
+    () => json({}, 503),
+    () => json({}),
+    () => {
+      throw Object.assign(new Error('reset'), { code: 'ECONNRESET' })
+    },
+    () => new Response('', { status: 401, headers: { 'x-error': 'Account not found' } }),
+    () => json({ domain: 'other.amocrm.ru' }),
+    () => new Response('one two'),
+    () => new Response('one two'),
+    () => new Response(new ReadableStream({ pull: (body) => body.error(new Error('reset')) })),
+    () => new Response(null, { status: 204 }),
+  ]
+  const amo = clientOf({
+    tokens: { get: async () => 'key' },
+    fetch: async () => answers.shift()!(),
+  }).with({ signal })
+  const { transport } = amo
+  const download = async () => {
+    const answer = await transport.send('GET /api/v4/files', { isStream: true })
+    return answer.body as Response
+  }
+  await transport.send('GET /api/v4/account')
+  const repeated = transport.send('GET /api/v4/account')
+  await pass(300)
+  await repeated
+  await refusalOf(transport.send('PATCH /api/v4/leads', { body: [] }))
+  await refusalOf(transport.send('GET /api/v4/leads'))
+  expect(await (await download()).text()).toBe('one two')
+  await (await download()).body?.cancel()
+  await expect((await download()).text()).rejects.toThrow('reset')
+  await download()
+  expect(answers).toEqual([])
+  expect(getEventListeners(signal, 'abort')).toEqual([])
+  expect(jest.getTimerCount()).toBe(0)
+  /* Given up in a pause: the pause does not sit out its time in the background. */
+  const stop = new AbortController()
+  const busy = clientOf({ fetch: async () => json({}, 503) }).with({ signal: stop.signal })
+  const asking = busy.transport.send('GET /api/v4/account')
+  await flush()
+  expect(jest.getTimerCount()).toBe(1)
+  stop.abort(new Error('mine'))
+  await expect(asking).rejects.toThrow('mine')
+  expect(jest.getTimerCount()).toBe(0)
+})
+
+/* The limit of a download holds until its headers: a large file takes as long as it takes. */
+test('a download outlives its limit; the caller may still end it', async () => {
+  jest.useFakeTimers()
+  const stop = new AbortController()
+  const amo = clientOf({
+    fetch: async (_url, { signal }) =>
+      new Response(
+        new ReadableStream({
+          start(body) {
+            signal?.addEventListener('abort', () => body.error(signal.reason))
+          },
+        }),
+      ),
+  }).with({ signal: stop.signal })
+  const { body } = await amo.transport.send('GET /api/v4/files', { isStream: true })
+  const reading = (body as Response).text()
+  await pass(60_000)
+  expect(Bun.peek.status(reading)).toBe('pending')
+  stop.abort(new Error('mine'))
+  await expect(reading).rejects.toThrow('mine')
+})
+
+/* Words that name what is missing or refused, seen on live accounts (docs/facts.md). */
+test.each<[number, object, object]>([
+  [400, { errors: [{ code: 226 }] }, { kind: 'not_found', faults: [{ path: '0', code: 'not_found' }] }],
+  [
+    400,
+    { errors: { 1: { code: 404 }, 2: { code: 226 } } },
+    {
+      kind: 'not_found',
+      faults: [
+        { path: '1', code: 'not_found' },
+        { path: '2', code: 'not_found' },
+      ],
+    },
+  ],
+  [400, { errors: { id: 5, code: 404, message: 'Error 282.' } }, { kind: 'not_found' }],
+  [400, { detail: 'Error 288.' }, { kind: 'not_found' }],
+  [400, { detail: 'Field value not found' }, { kind: 'invalid' }],
+  [400, { errors: { key: 'type' } }, { kind: 'invalid', faults: [{ path: 'filter.type', code: 'not_accepted' }] }],
+  [403, { error_type: 'ORIGIN_X' }, { kind: 'forbidden', faults: [{ path: '', code: 'ORIGIN_X' }] }],
+  [404, { error_type: 'ORIGIN_Y' }, { kind: 'not_found', faults: [{ path: '', code: 'ORIGIN_Y' }] }],
+  [404, { detail: 'Account not found' }, { kind: 'unavailable' }],
+])('a %d with %o is told as it is meant', async (status, body, told) => {
+  const amo = clientOf({ fetch: async (url) => (url.endsWith(ACCOUNT) ? json({}) : json(body, status)) })
+  expect(await refusalOf(amo.with({ attempts: 1 }).transport.send('GET /api/v4/leads'))).toMatchObject(told)
 })

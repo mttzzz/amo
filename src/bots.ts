@@ -1,21 +1,24 @@
-import { z } from 'zod'
+import { z } from '#zod'
 
 import { AmoError } from './errors.ts'
 import { everyOf, type ListRequest, type Page, pagesOf } from './pages.ts'
 import { checked, checkId, getOne, writeOne } from './requests.ts'
+import { selfLinks } from './shapes/common.ts'
+import { extra, softObject } from './shapes/soft.ts'
 import type { Transport } from './transport.ts'
 
 /* SALESBOT. amo answers 202 to a run and tells nothing more: the bot's work is seen only on the card. */
 
 const id = z.int().positive()
 
-export const botShape = z.looseObject({
+export const botShape = softObject({
   id,
   name: z.string(),
+  _links: selfLinks,
   /** `regular`, `greeting`, `marketing`, `nps`. */
   type_functionality: z.string().nullish(),
-  is_visual_editor: z.boolean().nullish(),
-  settings: z.looseObject({ active: z.boolean() }),
+  is_visual_editor: extra(z.boolean().nullable()),
+  settings: softObject({ active: z.boolean() }),
   /** Only when asked by `favorite`. */
   is_favorite: z.boolean().optional(),
 })
@@ -39,7 +42,7 @@ export type BotLaunch = z.input<typeof launch>
 const OLD_KINDS = { contacts: 1, leads: 2 } as const
 const oldLaunch = z.strictObject({ bot_id: id, entity_id: id, entity_type: z.enum(['leads', 'contacts']) })
 export type OldBotLaunch = z.input<typeof oldLaunch>
-const oldAnswer = z.looseObject({ success: z.boolean() })
+const oldAnswer = softObject({ success: z.boolean() })
 
 /* What amo takes of a shown text. */
 const shown = z.string().min(1).max(80)
@@ -103,7 +106,9 @@ const RUN_MANY = 'POST /api/v4/bots/run'
 const RUN_OLD = 'POST /api/v2/salesbot/run'
 const STOP = 'POST /api/v4/bots/{id}/stop'
 const CONTINUE = 'POST /api/v4/{bot}/{bot_id}/continue/{continue_id}'
-const RETURN_URL = /\/api\/v4\/(?<bot>salesbot|marketingbot)\/(?<bot_id>\d+)\/continue\/(?<continue_id>\d+)\/?$/u
+/* A whole address, with nothing but a query behind it: `URL.parse` is newer than the browsers of a widget. */
+const RETURN_URL =
+  /^https:\/\/[^/?#]+\/api\/v4\/(?<bot>salesbot|marketingbot)\/(?<bot_id>\d+)\/continue\/(?<continue_id>\d+)\/?(?:\?.*)?$/u
 const MOST = 100
 
 function listOf({ id: ids, type_functionality, favorite }: BotFilter): ListRequest<Bot> {
@@ -190,7 +195,7 @@ export function createBots(transport: Transport): Bots {
       await transport.send(STOP, { path: { id: botId }, body: checked(STOP, stopped, on) })
     },
     async continue(waiting, answer = {}) {
-      const path = typeof waiting === 'string' ? RETURN_URL.exec(URL.parse(waiting)?.pathname ?? '')?.groups : waiting
+      const path = typeof waiting === 'string' ? RETURN_URL.exec(waiting)?.groups : waiting
       if (!path)
         throw new AmoError('invalid', { operation: CONTINUE, faults: [{ path: 'return_url', code: 'wrong_kind' }] })
       const { bot, bot_id, continue_id } = path
