@@ -22,7 +22,7 @@ import type { Sources } from './sources.js'
 import type { Tags, TagsOf } from './tags.js'
 import type { ContactChats, Talks } from './talks.js'
 import type { Tasks } from './tasks.js'
-import type { AmoFetch, Observation, Tokens, Transport } from './transport.js'
+import type { AmoFetch, Ending, Observation, Tokens, Transport } from './transport.js'
 import type { Unsorted } from './unsorted.js'
 import type { Webhooks } from './webhooks.js'
 import type { WebsiteButtons } from './website-buttons.js'
@@ -42,6 +42,8 @@ export interface AmoOptions {
   writes?: 'on' | 'off'
   /** Hears of every attempt. */
   observe?: (observation: Observation) => void
+  /** Hears how every request has ended, its repeats included: what amo has said last of this account. */
+  ended?: (ending: Ending) => void
 }
 export interface CallOptions {
   /** How often a request may be tried, 4 by default. A write is repeated only when amo has surely not done it. */

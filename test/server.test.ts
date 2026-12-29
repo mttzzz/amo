@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 
-import { type AmoServer, startAmo, type StartOptions, TRAPS, type TrapName } from '../src/test/index.ts'
+import { type AmoServer, keyMark, startAmo, type StartOptions, TRAPS, type TrapName } from '../src/test/index.ts'
 import { transportCases } from './node/server.ts'
 
 /* THE SERVER THAT PLAYS AMO: what portals, widgets and our client lean on, asked with plain fetch. */
@@ -645,6 +645,14 @@ describe('page addresses of amo', () => {
     expect(await sums(7, 102)).toEqual([])
     expect(await sums(100)).toEqual([])
   })
+})
+
+test('a request tells which key it came with, and not the key', async () => {
+  await using server = await startAmo()
+  await fetch(`${server.origin}/api/v4/leads`, { headers: { authorization: 'Bearer secret-1' } })
+  await fetch(`${server.origin}/api/v4/leads`)
+  expect(server.requests.map(({ key }) => key)).toEqual([keyMark('secret-1'), null])
+  expect(JSON.stringify(server.requests)).not.toContain('secret-1')
 })
 
 test('an address amo has and this server has not yet is no 404', async () => {

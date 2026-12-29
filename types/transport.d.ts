@@ -13,7 +13,9 @@ export interface Tokens {
   /** Asked before every request and once more after a 401: somebody may have changed the key beside us. */
   get: () => Promise<AccountKey> | AccountKey
   /** amo refuses `stale` and `get` knows no other: exchange it, or `null` when that is not for us. Within one client it is
-   *  asked once for a key, however many requests have met the refusal. */
+   *  asked once for a key, however many requests have met the refusal. **What `get` and `renew` throw comes out of the
+   *  request as it is and is not repeated**: «somebody else is exchanging it, come back in a quarter of an hour» is an
+   *  error of yours, or `new AmoError('unavailable', { retryAfterMs })`. */
   renew?: (stale: string) => Promise<AccountKey | null> | AccountKey | null
   /** amo knows no account at the address any more and says it is at `to`: write that down, and `get` gives it from now on.
    *  Without it, or when `get` still gives the former one, the request fails with `moved`. */
@@ -33,6 +35,18 @@ export interface Observation {
   /** From 1. */
   attempt: number
 }
+/** How a request has ended, with all its attempts: what amo has said last. */
+export interface Ending {
+  operation: string
+  status: number | undefined
+  /** `undefined`: it succeeded. `given_up`: the deadline of the caller. `thrown`: an error of the project's own, out of its
+   *  `tokens` or its `budget`. */
+  kind: AmoErrorKind | 'given_up' | 'thrown' | undefined
+  /** How often the request itself was sent; 0 when it never left. */
+  sent: number
+  /** From the call to its end, queue and pauses included. */
+  ms: number
+}
 export interface TransportOptions {
   origin: string
   tokens: Tokens
@@ -50,6 +64,7 @@ export interface TransportOptions {
   /** Asked with the rights of this person: only the key of an administrator may do so. */
   asUser?: number
   observe?: (observation: Observation) => void
+  ended?: (ending: Ending) => void
   /** Asked from amo's own page: the cookies of the employee stand for a key. */
   isPage?: boolean
   /** A host that takes a token of its own in this header instead of the key: Drive in amo's own page. `tokens` gives that

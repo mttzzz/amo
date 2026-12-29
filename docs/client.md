@@ -192,7 +192,9 @@ One class, `AmoError`, sorted by `kind`. It carries the method, the path's templ
 - **A deadline of your own (`signal`) is no `AmoError`**: a read, and a write that has not left yet, fail with the reason of the signal; a write already under way fails with `unknown_outcome`.
 - **A page that has two seconds** asks through `amo.with({ signal: AbortSignal.timeout(2000), timeoutsMs: [900, 900] })`: the signal ends the whole, and an attempt is given up early enough for one more, so that one silent request does not eat both seconds. What fails then, with the reason of the signal or an `AmoError`, is shown as «not now».
 - Your own `fetch` (a proxy, a chain of exits) says with `neverSent` on its error whether a write may be repeated: `true` when not a byte has left through any exit, `false` when one may have carried it. Without the mark the usual codes decide (`ECONNREFUSED`, `ENOTFOUND`, …).
-- `observe` hears of every attempt: operation, status, `kind`, times. No query, no body.
+- `observe` hears of every attempt: operation, status, `kind`, times. No query, no body. `ended` hears once how each request has ended, its repeats and changes of the key included: the last thing amo has said of the account.
+- **What your `tokens` throw comes out as it is**, without a repeat: «not now, somebody else is exchanging the key» is an error of your own, or `new AmoError('unavailable', { retryAfterMs })`. `null` from `renew` means that there is no other key: `unauthorized`.
+- A `budget` of your own (over a database, for several programs) is an object with `turn` and `limited`; `limited` is waited for before the next request.
 - **`not_paid` may be untrue** for some minutes, mostly at night: one 402 does not prove that the client has not paid.
 - **A refused key is tried on the account itself** before anything is said of it, so a 401 or a 403 of one method neither exchanges the key nor closes the account. Still, do not switch a client off for one `unauthorized`: with keys of your own the word is `end('removed')` of the store.
 

@@ -41,7 +41,7 @@ test('whoever has somebody waiting goes before a walk that asked earlier', async
 
 test('after a 429 a walk is sent away with the time to come back, a person waits a second', async () => {
   const budget = createBudget({ perSecond: 100 })
-  budget.limited()
+  void budget.limited()
   expect(await budget.turn('low')).toBeWithin(55_000, 60_001)
   const [at = 0] = await startsOf([budget.turn('high')])
   expect(at).toBeWithin(900, 1500)
@@ -55,7 +55,7 @@ test('a 429 is heard by those who wait already: nobody starts for a second, walk
   const waiting = () => waited.filter((turn) => Bun.peek.status(turn) === 'pending').length
   await pass(900)
   expect(waiting()).toBe(3)
-  budget.limited()
+  void budget.limited()
   expect(await Promise.all(walks)).toEqual([60_000, 60_000])
   /* The second of the share is over at 1000, the one of the refusal at 1900. */
   await pass(999)
@@ -88,7 +88,7 @@ test('whoever waits sleeps until there may be a turn: for a free slot and throug
   await budget.turn('high')
   const next = budget.turn('high')
   await pass(999)
-  budget.limited()
+  void budget.limited()
   await pass(999)
   expect(Bun.peek.status(next)).toBe('pending')
   await pass(1)

@@ -64,7 +64,7 @@ Also `users`, `pipelines`, `companies`, `tasks`, `notes`, `unsorted`, `links`, `
 ## Looking at what was done
 
 - `server.world`: the account as it is now, to read and to change by hand. Entities, tasks, notes, users and pipelines are Maps by id, `unsorted` is a Map by uid, `fields.<entity>`, `links` and `events` are arrays.
-- `server.requests`: every request with `method`, `path`, `query`, `body`, `status` (`null`: nothing was answered) and `ignored`.
+- `server.requests`: every request with `method`, `path`, `query`, `body`, `status` (`null`: nothing was answered), `ignored`, and `key`: which key it came with, as `keyMark(key)` gives it, never the key itself.
 - `ignored` lists what amo swallows without a word: unknown parameters, filters, orders, values of `with` and keys of a body, a missing contact of a new deal. Assert that it is empty to catch a misspelt name.
 
 ## Traps

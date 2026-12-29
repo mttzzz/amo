@@ -12,6 +12,7 @@ import {
   type AmoFetch,
   type Answer,
   createTransport,
+  type Ending,
   type Observation,
   type Parts,
   type Transport,
@@ -38,6 +39,7 @@ export interface AmojoOptions {
   /** `off` by default: a copy of production holds live secrets. */
   writes?: 'on' | 'off'
   observe?: (observation: Observation) => void
+  ended?: (ending: Ending) => void
   attempts?: number
   priority?: Priority
   timeoutsMs?: readonly number[]
@@ -349,7 +351,16 @@ const channelShape = z.object({ channelId: text, channelSecret: text })
 
 export function createAmojo(options: AmojoOptions): Amojo {
   const { channelId, channelSecret } = checked('createAmojo', channelShape, options)
-  const { origin = ORIGIN, writes = 'off', priority = 'high', attempts = 4, observe, timeoutsMs, signal } = options
+  const {
+    origin = ORIGIN,
+    writes = 'off',
+    priority = 'high',
+    attempts = 4,
+    observe,
+    ended,
+    timeoutsMs,
+    signal,
+  } = options
   if (new URL(origin).origin !== origin) throw new TypeError(`origin must be bare, like ${ORIGIN}`)
   const transport: Transport = createTransport({
     origin: `${origin}${BASE}`,
@@ -362,6 +373,7 @@ export function createAmojo(options: AmojoOptions): Amojo {
     timeoutsMs,
     signal,
     observe,
+    ended,
     sign: ({ method, url, body }) =>
       signedHeaders(channelSecret, { method, path: new URL(url).pathname, body, date: new Date() }),
   })

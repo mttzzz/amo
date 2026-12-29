@@ -6,6 +6,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { type Account, type AccountInside, type AccountOptions, createAccount } from './amo.ts'
 import type { Reply } from './reply.ts'
 
+export { keyMark } from './amo.ts'
 export type { Account, AccountOptions, SeenRequest, TrapOptions } from './amo.ts'
 export type { Change } from './watch.ts'
 export { TRAPS, type Trap, type TrapName, type TrapSettings } from './traps.ts'

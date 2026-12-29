@@ -50,6 +50,8 @@ export interface Request {
   isKeyless: boolean
   isStream: boolean
   mayBeEmpty: boolean
+  /** How often it has been sent. */
+  sent: number
 }
 
 function bodyOf({ form, raw, body }: Parts, isPage?: boolean): { body?: RequestInit['body']; type?: string } {
@@ -83,7 +85,7 @@ export function requestOf(
   if (body !== undefined) init.body = body
   if (type !== undefined) headers['content-type'] = type
   const address = parts.url ?? addressOf(template, parts)
-  return { operation, address, init, headers, isRead, isKeyless, isStream, mayBeEmpty }
+  return { operation, address, init, headers, isRead, isKeyless, isStream, mayBeEmpty, sent: 0 }
 }
 
 function headersOf(

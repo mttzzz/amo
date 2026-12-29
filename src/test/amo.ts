@@ -1,5 +1,6 @@
 // What amo answers, without a port: the state of an account, its traps, and one request after another.
 
+import { createHash } from 'node:crypto'
 import type { IncomingHttpHeaders } from 'node:http'
 
 import { parseForm } from '../form.ts'
@@ -39,11 +40,18 @@ export interface SeenRequest {
   query: [string, string][]
   /** Parsed JSON; the text itself when it is not JSON. */
   body: unknown
+  /** Which key it came with, never the key: `keyMark(key)` of it. `null`: none. */
+  key: string | null
   /** `null`: nothing has been answered. */
   status: number | null
   /** What amo swallows in silence: unknown parameters, keys of the body, entities that are not there. */
   ignored: string[]
 }
+
+/** A key by eight signs that tell it from others and give nothing away. */
+export const keyMark = (key: string): string => createHash('sha256').update(key).digest('hex').slice(0, 8)
+const markOf = (authorization: unknown): string | null =>
+  typeof authorization === 'string' ? keyMark(authorization.replace(/^Bearer /u, '')) : null
 
 /** An account of amo that lives in this process. */
 export interface Account {
@@ -213,6 +221,7 @@ export function createAccount(options: AccountOptions = {}): AccountInside {
       path: url.pathname,
       query: [...url.searchParams],
       body,
+      key: markOf(headers.authorization),
       status: null,
       ignored: [],
     }

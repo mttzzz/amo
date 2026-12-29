@@ -27,6 +27,7 @@ import { createTasks, type Tasks } from './tasks.ts'
 import {
   type AmoFetch,
   createTransport,
+  type Ending,
   type Observation,
   type Parts,
   type Tokens,
@@ -53,6 +54,8 @@ export interface AmoOptions {
   writes?: 'on' | 'off'
   /** Hears of every attempt. */
   observe?: (observation: Observation) => void
+  /** Hears how every request has ended, its repeats included: what amo has said last of this account. */
+  ended?: (ending: Ending) => void
 }
 
 export interface CallOptions {
@@ -147,14 +150,14 @@ function renewingOnce(tokens: Tokens): Tokens {
 }
 
 export function createAmo(options: AmoOptions): Amo {
-  const { origin, tokens, writes = 'off', observe } = options
+  const { origin, tokens, writes = 'off', observe, ended } = options
   if (new URL(origin).origin !== origin) throw new TypeError(`origin must be bare, like https://example.amocrm.ru`)
   const budget = options.budget ?? createBudget({ perSecond: 7 })
   const cache = options.cache ?? createMemoryCache()
   /* The global one is looked up at every request: a project may wrap it later. */
   const fetch: AmoFetch = options.fetch ?? ((url, init) => globalThis.fetch(url, init))
 
-  const common = { origin, tokens: renewingOnce(tokens), budget, fetch, writes, observe }
+  const common = { origin, tokens: renewingOnce(tokens), budget, fetch, writes, observe, ended }
   /* Asked by whoever comes first, for all: without his deadline. */
   const dictionaries = createDictionaries(createTransport({ ...common, attempts: 4, priority: 'high' }), cache, origin)
   /* One queue for every manner of this client: two reads and writes of one card must not pass each other. */

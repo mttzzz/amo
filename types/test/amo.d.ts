@@ -28,11 +28,15 @@ export interface SeenRequest {
   query: [string, string][]
   /** Parsed JSON; the text itself when it is not JSON. */
   body: unknown
+  /** Which key it came with, never the key: `keyMark(key)` of it. `null`: none. */
+  key: string | null
   /** `null`: nothing has been answered. */
   status: number | null
   /** What amo swallows in silence: unknown parameters, keys of the body, entities that are not there. */
   ignored: string[]
 }
+/** A key by eight signs that tell it from others and give nothing away. */
+export declare const keyMark: (key: string) => string
 /** An account of amo that lives in this process. */
 export interface Account {
   readonly world: World

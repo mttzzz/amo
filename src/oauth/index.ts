@@ -5,7 +5,7 @@ import { createBudget } from '../budget.ts'
 import { AmoError, isAmoError } from '../errors.ts'
 import { claimsOf } from '../key.ts'
 import { checked, writeOne } from '../requests.ts'
-import { type AmoFetch, createTransport, type Observation } from '../transport.ts'
+import { type AmoFetch, createTransport, type Ending, type Observation } from '../transport.ts'
 import type { KeyPair } from './keys.ts'
 import { type BotToken, isSigned, type PageToken, readBotToken, readPageToken } from './signed.ts'
 
@@ -21,6 +21,7 @@ export interface OAuthOptions {
   /** The way out. The exchange of a code must leave through one exit only: it works once. */
   fetch?: AmoFetch
   observe?: (observation: Observation) => void
+  ended?: (ending: Ending) => void
 }
 
 const HOST = /^[a-z\d][a-z\d-]*\.(?:amocrm\.ru|amocrm\.com|kommo\.com)$/iu
@@ -93,6 +94,7 @@ export function createOAuth(options: OAuthOptions): OAuth {
       fetch,
       budget,
       observe: options.observe,
+      ended: options.ended,
       /* No key is sent: `sign` stands in its place. */
       tokens: { get: () => '' },
       sign: () => headers,

@@ -178,7 +178,7 @@ export type { Note } from './shapes/note.ts'
 export type { Account, Field, Person, Pipeline, Stage } from './shapes/setup.ts'
 export type { Task } from './shapes/task.ts'
 export type { TaskChange, TaskEntity, TaskInput, TaskOptions, Tasks } from './tasks.ts'
-export type { AccountKey, AmoFetch, Observation, Tokens } from './transport.ts'
+export type { AccountKey, AmoFetch, Ending, Observation, Tokens } from './transport.ts'
 export { ACCOUNT_WITH, type AccountDetails, type AccountResource, type AccountWith, type Currency } from './account.ts'
 export type {
   CustomFieldChange,

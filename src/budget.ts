@@ -7,8 +7,9 @@ export interface Budget {
   /** Asked before every attempt, repeats included. Resolves with 0 when the request may leave, or, when it is not
    *  worth holding the caller, with the milliseconds to come back after. */
   turn: (priority: Priority, signal?: AbortSignal) => Promise<number>
-  /** amo has answered 429. */
-  limited: () => void
+  /** amo has answered 429. Waited for before anything is asked again: a budget in a database writes it down first. When that
+   *  fails, the 429 is told all the same. */
+  limited: () => Promise<void> | void
 }
 
 /* amo counts by the second and says nothing of the rest of it, so after a refusal nobody asks for a second, and walks

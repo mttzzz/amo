@@ -1,7 +1,15 @@
 import { afterEach, expect, jest, test } from 'bun:test'
 import { getEventListeners } from 'node:events'
 
-import { AmoError, type AmoOptions, createAmo, createBudget, isAmoError, type Observation } from '../src/index.ts'
+import {
+  AmoError,
+  type AmoOptions,
+  createAmo,
+  createBudget,
+  type Ending,
+  isAmoError,
+  type Observation,
+} from '../src/index.ts'
 import { type AmoServer, startAmo } from '../src/test/index.ts'
 import { clientOf, flush, json, ORIGIN, pass, refusalOf } from './support.ts'
 
@@ -142,6 +150,73 @@ test('a write is repeated after every sign that it never left, and not against t
   /* A chain of exits: an earlier one may have carried it, whatever the last one says. */
   const chain = Object.assign(wrapped('ECONNREFUSED'), { neverSent: false })
   expect(await sends(chain)).toBe('unknown_outcome after 1')
+})
+
+/** Whatever it was refused with, ours or not. */
+const reasonOf = async (asking: Promise<unknown>): Promise<unknown> =>
+  asking.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  )
+
+test('what the project’s own keys throw comes out as it is, asked for once', async () => {
+  const busy = new Error('somebody else is exchanging the key')
+  const later = new AmoError('unavailable', { retryAfterMs: 900_000 })
+  for (const thrown of [busy, later]) {
+    let times = 0
+    const refuses = () => {
+      times += 1
+      throw thrown
+    }
+    expect(await reasonOf(clientOf({ tokens: { get: refuses } }).leads.get(1))).toBe(thrown)
+    expect(times).toBe(1)
+    const renewing = clientOf({
+      tokens: { get: () => 'dead', renew: refuses },
+      fetch: async () => json({ title: 'Unauthorized', status: 401 }, 401),
+    })
+    expect(await reasonOf(renewing.leads.update(1, { price: 1 }))).toBe(thrown)
+    expect(times).toBe(2)
+  }
+})
+
+test('the end of a request is told once, whatever became of it on the way', async () => {
+  const ends: Ending[] = []
+  const { amo, server } = await start({ ended: (ending) => ends.push(ending) })
+  server.trap('unavailable', { times: 2 })
+  await amo.leads.get(1001)
+  await reasonOf(amo.with({ attempts: 1 }).leads.update(2, { price: 1 }))
+  await reasonOf(amo.with({ signal: AbortSignal.abort() }).leads.get(1001))
+  const broken = createAmo({
+    origin: ORIGIN,
+    tokens: { get: () => Promise.reject(new Error('no database')) },
+    ended: (ending) => ends.push(ending),
+  })
+  await reasonOf(broken.leads.get(1001))
+  expect(ends.map(({ operation, status, kind, sent }) => [operation, status, kind, sent])).toEqual([
+    ['GET /api/v4/leads/{id}', 200, undefined, 3],
+    ['PATCH /api/v4/leads/{id}', 400, 'not_found', 1],
+    ['GET /api/v4/leads/{id}', undefined, 'given_up', 0],
+    ['GET /api/v4/leads/{id}', undefined, 'thrown', 0],
+  ])
+  expect(ends[0]?.ms).toBeGreaterThan(1000)
+})
+
+test('a budget in a database has written the 429 down before anything is asked again', async () => {
+  const order: string[] = []
+  const amo = clientOf({
+    budget: {
+      turn: async () => (order.push('turn'), 0),
+      async limited() {
+        await Bun.sleep(20)
+        order.push('written')
+        throw new Error('no database')
+      },
+    },
+    fetch: async () => (order.length < 3 ? json({}, 429) : json({ id: 1, name: 'x', price: 1 })),
+  })
+  await refusalOf(amo.with({ attempts: 2 }).leads.get(1))
+  expect(order.slice(0, 3)).toEqual(['turn', 'written', 'turn'])
+  expect(await refusalOf(amo.with({ attempts: 1, signal: AbortSignal.timeout(5) }).leads.get(1))).toBeDefined()
 })
 
 test('a write amo has answered is not sent again, whatever becomes of the rest of its answer', async () => {
@@ -484,7 +559,7 @@ test('a 403 is the account’s when the account refuses too; what it says is bel
   let silenced = 0
   const asking: string[] = []
   const amo = clientOf({
-    budget: { turn: async () => 0, limited: () => (silenced += 1) },
+    budget: { turn: async () => 0, limited: () => void (silenced += 1) },
     fetch: async (url) => {
       asking.push(url.slice(ORIGIN.length))
       return url.endsWith(ACCOUNT) ? json({ detail: 'Forbidden' }, account) : json({ detail: 'Forbidden' }, 403)
