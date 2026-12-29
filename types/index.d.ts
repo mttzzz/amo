@@ -179,6 +179,7 @@ export type { Note } from './shapes/note.js'
 export type { Account, Field, Person, Pipeline, Stage } from './shapes/setup.js'
 export type { Task } from './shapes/task.js'
 export type { TaskChange, TaskEntity, TaskInput, TaskOptions, Tasks } from './tasks.js'
+export type { Clients, Companies, Contacts } from './contacts.js'
 export type { AccountKey, AmoFetch, Ending, Observation, Tokens } from './transport.js'
 export { ACCOUNT_WITH, type AccountDetails, type AccountResource, type AccountWith, type Currency } from './account.js'
 export type {

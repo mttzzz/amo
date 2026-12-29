@@ -6,5 +6,8 @@ type Embedded = 'leads' | 'catalog_elements' | 'customers'
 export type Contacts = Entities<Contact, Embedded, ContactInput, ContactChange> & ByPhone<Contact, Embedded>
 export type Companies = Entities<Company, 'contacts' | Embedded, CompanyInput, CompanyChange> &
   ByPhone<Company, 'contacts' | Embedded>
+/** What contacts and companies have in common, for code that takes either: `const clients: Clients = isFirm ? amo.companies :
+ *  amo.contacts`. */
+export type Clients = Entities<Company, Embedded, CompanyInput, CompanyChange> & ByPhone<Company, Embedded>
 // oxlint-disable-next-line unicorn/require-module-specifiers -- else a declaration file exports all it declares.
 export {}

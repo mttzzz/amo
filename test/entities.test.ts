@@ -2,10 +2,10 @@ import { afterEach, expect, test } from 'bun:test'
 
 import { z } from 'zod'
 
-import { createAmo, createBudget, type Lead, type Page, phonesOf } from '../src/index.ts'
+import { type Clients, createAmo, createBudget, type Lead, type Page, phonesOf } from '../src/index.ts'
 import { type Changed, changeMany, removeMany, removeOne, writeMany } from '../src/requests.ts'
 import { type AmoServer, startAmo } from '../src/test/index.ts'
-import { clientOf, json } from './support.ts'
+import { clientOf, json, ORIGIN } from './support.ts'
 
 /* DEALS, CONTACTS, NOTES, TASKS AND INCOMING REQUESTS, as a form of a site uses them. */
 
@@ -498,6 +498,9 @@ test('visitors without names within one second are all kept, and each finds his 
   for (const phone of phones) added.push(await visit(phone))
   expect(added.map(({ isNew }) => isNew)).toEqual([true, true, true])
   expect(server.world.unsorted.size).toBe(3)
+  /* The form of the client keeps its name but for those amo cannot tell apart. */
+  const formIds = [...server.world.unsorted.values()].map(({ metadata }) => metadata.form_id)
+  expect(formIds).toEqual(['1', `1/request-${phones[1]}`, `1/request-${phones[2]}`])
   for (const [index, { contact_id }] of added.entries()) {
     const contact = await amo.contacts.get(contact_id ?? 0)
     expect(contact && phonesOf(contact)).toEqual([phones[index] ?? ''])
@@ -510,6 +513,84 @@ test('visitors without names within one second are all kept, and each finds his 
   const twice = await Promise.all([visit('375290000004'), visit('375290000004')])
   expect(twice.filter(({ isNew }) => isNew)).toHaveLength(1)
   expect(server.world.unsorted.size).toBe(4)
+})
+
+test('a namesake’s request is sent marked, and an answer lost there does not make a second one', async () => {
+  const { amo, server } = await start()
+  await amo.unsorted.addForm(form('request-1'))
+  const second = form('request-2')
+  /* Another form, another second: no namesake at all. */
+  await amo.unsorted.addForm(form('request-3', { created_at: AT + 1 }))
+  let posts = 0
+  const losing = createAmo({
+    origin: ORIGIN,
+    tokens: { get: () => 'key' },
+    writes: 'on',
+    async fetch(url, init) {
+      const answer = await server.fetch(url, init)
+      if (init.method === 'POST') posts += 1
+      if (posts === 2) throw new TypeError('the connection was closed')
+      return answer
+    },
+  })
+  await expect(losing.unsorted.addForm(second)).rejects.toMatchObject({ kind: 'unknown_outcome' })
+  expect(await amo.unsorted.addForm(second)).toMatchObject({ isNew: false })
+  expect([...server.world.unsorted.values()].map(({ source_uid }) => source_uid)).toEqual([
+    'request-1',
+    'request-3',
+    'request-2',
+  ])
+})
+
+test('the request of another site with the same count is not taken for ours, nor another call', async () => {
+  const { amo, server } = await start()
+  const { metadata } = form('1')
+  /* Within one second a list has no order: among many the first one is seldom ours. */
+  const formIds = ['2', '3', '4', '5', '6', '7']
+  await amo.unsorted.addForm(form('1', { created_at: AT + 5 }))
+  for (const form_id of formIds) await amo.unsorted.addForm(form('1', { metadata: { ...metadata, form_id } }))
+  const mine = await amo.unsorted.addForm(form('1'))
+  expect(await amo.unsorted.addForm(form('1'))).toEqual({ ...mine, isNew: false })
+
+  const call = (uid: string, more: object = {}) => ({
+    ...callOf(uid),
+    metadata: { ...callOf(uid).metadata, ...more },
+  })
+  /* Each differs from the first in one thing, under the same id. */
+  const callers = ['1', '2', '3', '4', '5'].map((last) => ({ from: `37529000001${last}` }))
+  const calls = [{}, { called_at: AT + 1 }, { called_at: AT - 1 }, { service_code: 'another' }, ...callers]
+  const added = []
+  for (const more of calls) added.push(await amo.unsorted.addCall(call('told anew', more)))
+  for (const [index, more] of calls.entries()) {
+    const again = await amo.unsorted.addCall(call('another id', more))
+    expect(again).toEqual({ ...added[index]!, isNew: false })
+  }
+  expect(server.world.unsorted.size).toBe(17)
+})
+
+test('a visitor whose card the lost request has made is known by its id the second time, and is no second request', async () => {
+  const { amo, server } = await start()
+  server.trap('lost_answer', { on: 'POST /api/v4/leads/unsorted/forms', times: 1 })
+  const sent = async () => {
+    const [known] = await amo.contacts.byPhone('375290000001')
+    const contact = known ? { id: known.id } : { name: 'Ann', fields: { PHONE: '375290000001' } }
+    return amo.unsorted.addForm(form('request-1', { contact }))
+  }
+  await expect(sent()).rejects.toMatchObject({ kind: 'unknown_outcome' })
+  expect(await sent()).toMatchObject({ isNew: false })
+  expect([server.world.unsorted.size, server.world.contacts.size]).toEqual([1, 1])
+})
+
+test('contacts and companies are asked by the same code', async () => {
+  const { amo } = await start()
+  const nameOf = async (clients: Clients, phone: string) => {
+    const { id } = await clients.create({ name: phone, fields: { PHONE: phone } })
+    const found = await clients.byPhone(phone, { with: ['leads'] })
+    for await (const { items } of clients.pages({ query: phone })) expect(items.map((one) => one.id)).toEqual([id])
+    return found.map(({ name, _embedded }) => [name, _embedded.leads.length])
+  }
+  expect(await nameOf(amo.contacts, '375290000001')).toEqual([['375290000001', 0]])
+  expect(await nameOf(amo.companies, '375290000002')).toEqual([['375290000002', 0]])
 })
 
 test('what amo calls a duplicate and does not show is an error, not a second request', async () => {
@@ -532,7 +613,8 @@ test('what amo calls a duplicate and does not show is an error, not a second req
 })
 
 test('a call is looked for back to the earlier of its two moments', async () => {
-  const request = { category: 'sip', pipeline_id: 1, _embedded: {} }
+  const metadata = { called_at: AT, service_code: 'example' }
+  const request = { category: 'sip', pipeline_id: 1, _embedded: {}, metadata }
   const pages = [
     { ...request, uid: 'theirs', created_at: AT - 50 },
     { ...request, uid: 'ours', created_at: AT - 100, source_uid: 'call-1' },

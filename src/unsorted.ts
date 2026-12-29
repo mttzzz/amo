@@ -52,19 +52,12 @@ export const callMetadata = z.strictObject({
   uniq: text,
   is_call_event_needed: z.boolean().optional(),
 })
-const formShape = z
-  .strictObject({
-    ...source,
-    /** When the visitor sent it, seconds. The same in every repeat: with another moment amo takes it for another request. */
-    created_at: seconds,
-    metadata: formMetadata,
-  })
-  /* amo compares a new form with those lying there by the names, the sum, the second, `form_id` and the page, and by nothing
-     else: two visitors without names within one second would be one to it, and the second one lost. */
-  .transform((form) => ({
-    ...form,
-    metadata: { ...form.metadata, form_id: `${form.metadata.form_id}/${form.source_uid}` },
-  }))
+const formShape = z.strictObject({
+  ...source,
+  /** When the visitor sent it, seconds. The same in every repeat: with another moment amo takes it for another request. */
+  created_at: seconds,
+  metadata: formMetadata,
+})
 const callShape = z.strictObject({
   ...source,
   created_at: seconds.optional(),
@@ -103,8 +96,9 @@ export interface Accepted {
 }
 
 export interface Unsorted {
-  /** May be sent again as it was, as long as nobody has accepted or declined it. For that `source_uid` is written into
-   *  `metadata.form_id` too: `1/<source_uid>`. */
+  /** May be sent again as it was, as long as nobody has accepted or declined it. **Two visitors of one name, or without
+   *  names, within one second on one form are one to amo**: then, and only then, the second one's `metadata.form_id` in
+   *  amo is `<form_id>/<source_uid>`. */
   addForm: (input: FormInput, options?: WriteOptions) => Promise<AddedRequest>
   /** May be sent again; amo knows a call by `phone`, `from`, `called_at` and `service_code`. */
   addCall: (input: CallInput, options?: WriteOptions) => Promise<AddedRequest>
@@ -140,6 +134,12 @@ const known = ({ uid, _embedded: { leads, contacts } }: Incoming): AddedRequest 
   isNew: false,
 })
 
+/* amo holds one it takes for the same, and it is not among those shown: somebody has taken it between the two questions, or it
+   cannot be read. Ours most likely; «unavailable» would have it sent again, and what a manager has taken is no duplicate to
+   amo any more. */
+const unseen = (operation: string): AmoError =>
+  new AmoError('unknown_outcome', { operation, faults: [{ path: 'source_uid', code: 'duplicate' }] })
+
 export function createUnsorted(transport: Transport, directory: FieldEncoder): Unsorted {
   async function* pages(options: { category?: readonly (typeof CATEGORIES)[number][] } = {}) {
     const { category } = checked(LIST, pagesShape, options)
@@ -152,16 +152,22 @@ export function createUnsorted(transport: Transport, directory: FieldEncoder): U
     })
   }
 
-  /** What amo holds already, looked for among the requests not older than `since`. */
-  async function find(operation: string, category: 'forms' | 'sip', since: number, isIt: (one: Incoming) => boolean) {
+  /** What amo holds already, looked for among the requests not older than `since`; `isOther`: somebody else's that amo
+   *  takes for the same. */
+  async function find(
+    category: 'forms' | 'sip',
+    since: number,
+    isIt: (one: Incoming) => boolean,
+    isOther: (one: Incoming) => boolean = () => false,
+  ): Promise<AddedRequest | 'other' | null> {
+    let hasOther = false
     for await (const { items } of pages({ category: [category] })) {
       const found = items.find(isIt)
       if (found) return known(found)
+      hasOther ||= items.some(isOther)
       if (items.some(({ created_at }) => created_at < since)) break
     }
-    /* Taken by somebody between the two questions, or not to be read. It is there: «unavailable» would have it sent again,
-       and a request that somebody has accepted is no duplicate to amo any more. */
-    throw new AmoError('unknown_outcome', { operation, faults: [{ path: 'source_uid', code: 'duplicate' }] })
+    return hasOther ? 'other' : null
   }
 
   async function prepare<T>(
@@ -200,29 +206,41 @@ export function createUnsorted(transport: Transport, directory: FieldEncoder): U
   return {
     async addForm(input, options) {
       const body = await prepare(FORM, formShape, input, options)
-      return (
-        (await send(FORM, body)) ??
-        afterWrite(FORM, () =>
-          find(FORM, 'forms', input.created_at, ({ source_uid }) => source_uid === input.source_uid),
-        )
-      )
+      const made = await send(FORM, body)
+      if (made) return made
+      const { source_uid, created_at, metadata } = input
+      const marked = `${metadata.form_id}/${source_uid}`
+      /* Two sites may both count their requests from 1. */
+      const isMine = (one: Incoming): boolean =>
+        one.source_uid === source_uid &&
+        one.created_at === created_at &&
+        (one.metadata?.form_id === metadata.form_id || one.metadata?.form_id === marked)
+      const isNamesake = (one: Incoming): boolean =>
+        one.created_at === created_at && one.metadata?.form_id === metadata.form_id
+      return afterWrite(FORM, async () => {
+        const held = await find('forms', created_at, isMine, isNamesake)
+        if (held === null) throw unseen(FORM)
+        if (held !== 'other') return held
+        const second = { ...body, metadata: { ...metadata, form_id: marked } }
+        const again = (await send(FORM, second)) ?? (await find('forms', created_at, isMine))
+        if (again === null || again === 'other') throw unseen(FORM)
+        return again
+      })
     },
     async addCall(input, options) {
       const body = await prepare(CALL, callShape, input, options)
-      const { phone, called_at } = input.metadata
-      return (
-        (await send(CALL, body)) ??
-        afterWrite(CALL, () =>
-          find(
-            CALL,
-            'sip',
-            Math.min(input.created_at ?? called_at, called_at),
-            ({ source_uid, metadata }) =>
-              source_uid === input.source_uid ||
-              (metadata?.phone === phone && Number(metadata.called_at) === called_at),
-          ),
-        )
-      )
+      const made = await send(CALL, body)
+      if (made) return made
+      const { from, phone, called_at, service_code } = input.metadata
+      const isMine = ({ source_uid, metadata }: Incoming): boolean =>
+        Number(metadata?.called_at) === called_at &&
+        metadata?.service_code === service_code &&
+        (source_uid === input.source_uid || (metadata.phone === phone && metadata.from === from))
+      return afterWrite(CALL, async () => {
+        const held = await find('sip', Math.min(input.created_at ?? called_at, called_at), isMine)
+        if (held === null || held === 'other') throw unseen(CALL)
+        return held
+      })
     },
     pages,
     async get(uid) {

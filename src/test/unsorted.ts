@@ -22,7 +22,7 @@ import {
   type ItemErrors,
   type Reply,
 } from './reply.ts'
-import type { EntityType, Unsorted } from './types.ts'
+import type { EntityType, Unsorted, World } from './types.ts'
 import { fullName, tooLong } from './values.ts'
 import {
   addLink,
@@ -49,11 +49,13 @@ function first(input: unknown): Record<string, unknown> {
  * The uid of a request: a hash of the few things amo compares. A second one with the same is «Duplicated data» while
  * the first lies among the incoming. `source_uid`, phones of contacts, tags and the rest of `metadata` are not looked at.
  */
-function uidOf(category: 'forms' | 'sip', item: Record<string, unknown>, createdAt: unknown): string {
+function uidOf(world: World, category: 'forms' | 'sip', item: Record<string, unknown>, createdAt: unknown): string {
   const metadata = isObject(item.metadata) ? item.metadata : {}
   const inside = isObject(item._embedded) ? item._embedded : {}
-  const nameOf = (input: unknown) => {
-    const { name, first_name, last_name } = first(input)
+  /* Of a card that is there already, its own name. */
+  const nameOf = (input: unknown, type: 'contacts' | 'companies' | 'leads' = 'leads') => {
+    const { id, name, first_name, last_name } = first(input)
+    if (type !== 'leads' && isInt(id)) return world[type].get(id)?.name
     return name ?? fullName(first_name, last_name)
   }
   const identity =
@@ -61,8 +63,8 @@ function uidOf(category: 'forms' | 'sip', item: Record<string, unknown>, created
       ? [metadata.phone, metadata.from, metadata.called_at, metadata.service_code]
       : [
           nameOf(inside.leads),
-          nameOf(inside.contacts),
-          nameOf(inside.companies),
+          nameOf(inside.contacts, 'contacts'),
+          nameOf(inside.companies, 'companies'),
           first(inside.leads).price ?? 0,
           createdAt,
           metadata.form_id,
@@ -108,7 +110,7 @@ export function createUnsorted(ctx: Ctx, category: 'forms' | 'sip'): Reply {
     if (item.created_at !== undefined && !isInt(item.created_at)) mistyped(errors, 'created_at', 'int')
 
     const createdAt = (item.created_at as number) ?? now
-    const uid = uidOf(category, item, createdAt)
+    const uid = uidOf(world, category, item, createdAt)
     duplicated ||= world.unsorted.has(uid) || seen.has(uid)
     seen.add(uid)
 

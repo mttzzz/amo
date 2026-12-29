@@ -47,6 +47,10 @@ export type Contacts = Entities<Contact, Embedded, ContactInput, ContactChange> 
 export type Companies = Entities<Company, 'contacts' | Embedded, CompanyInput, CompanyChange> &
   ByPhone<Company, 'contacts' | Embedded>
 
+/** What contacts and companies have in common, for code that takes either: `const clients: Clients = isFirm ? amo.companies :
+ *  amo.contacts`. */
+export type Clients = Entities<Company, Embedded, CompanyInput, CompanyChange> & ByPhone<Company, Embedded>
+
 type Fields = Directory & FieldEncoder
 
 export const createContacts = (transport: Transport, directory: Fields, turns: Turns): Contacts =>

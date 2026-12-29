@@ -641,7 +641,8 @@ test('a request amo holds is found behind one that cannot be read, and an unread
       if (method === 'POST') return json({ title: 'Bad Request', status: 400, detail: 'Duplicated data' }, 400)
       const one = { category: 'forms', pipeline_id: 1, _embedded: {} }
       const strangers = [{ ...one, uid: 'other', created_at: AT + 1 }, { uid: 0 }]
-      const ours = { ...one, uid: 'ours', source_uid: isOurs ? 'request-1' : 'x', created_at: AT - 1 }
+      const metadata = { form_id: '1' }
+      const ours = { ...one, uid: 'ours', source_uid: isOurs ? 'request-1' : 'x', created_at: AT, metadata }
       const isFirst = new URL(url).searchParams.get('page') === '1'
       return json({ _embedded: { unsorted: isFirst ? strangers : [ours] }, ...(isFirst && { _links: { next: {} } }) })
     }

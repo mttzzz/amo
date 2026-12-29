@@ -64,8 +64,9 @@ export interface Accepted {
   company_id: number | null
 }
 export interface Unsorted {
-  /** May be sent again as it was, as long as nobody has accepted or declined it. For that `source_uid` is written into
-   *  `metadata.form_id` too: `1/<source_uid>`. */
+  /** May be sent again as it was, as long as nobody has accepted or declined it. **Two visitors of one name, or without
+   *  names, within one second on one form are one to amo**: then, and only then, the second one's `metadata.form_id` in
+   *  amo is `<form_id>/<source_uid>`. */
   addForm: (input: FormInput, options?: WriteOptions) => Promise<AddedRequest>
   /** May be sent again; amo knows a call by `phone`, `from`, `called_at` and `service_code`. */
   addCall: (input: CallInput, options?: WriteOptions) => Promise<AddedRequest>
