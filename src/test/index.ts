@@ -258,6 +258,8 @@ export async function startAmo(options: StartOptions = {}): Promise<AmoServer> {
       headers.set(HOST_HEADER, url.origin)
       // What else the caller asks of `fetch` (`keepalive`, say) holds here too.
       return fetch(new URL(url.pathname + url.search, origin), {
+        /* A port may have belonged to an earlier server: a connection left over from it would be broken. */
+        ...(!keepAlive && { keepalive: false }),
         ...init,
         method: request.method,
         headers,
