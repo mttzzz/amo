@@ -1,5 +1,5 @@
 import { type Amo, dayOf, fieldValue, fieldValues, phonesOf } from '../../src/index.ts'
-import { first, type Json, refusal, type Section, type Side, type Tell } from './side.ts'
+import { first, type Json, refusal, type Section, type Side, type Tell, until } from './side.ts'
 
 /* DEALS, CONTACTS, COMPANIES, their fields, notes, tasks and links, the incoming requests: what the forms of a site need. */
 
@@ -266,19 +266,25 @@ async function talk(side: Side, tell: Tell): Promise<void> {
     'GET',
     `/api/v4/tasks?filter[entity_type]=leads&filter[entity_id][]=${lead}&filter[is_completed]=0`,
   )
-  const { updated_at: changed } = (await ask('GET', path)).body
-  for (const [from, to] of [
-    [0, 0],
-    [-1, 0],
-    [0, 1],
-    [-1, 1],
-  ] as const) {
-    const found = await ask(
-      'GET',
-      `/api/v4/leads?filter[id][]=${lead}&filter[updated_at][from]=${changed + from}&filter[updated_at][to]=${changed + to}`,
-    )
-    tell(`deals within ${from}…${to} seconds`, { status: found.status, type: '', body: '' })
+  /* amo moves the deal once more when it has settled the task: the borders are asked anew around the moment of now. */
+  const dealsAround = async () => {
+    const { updated_at: changed } = (await ask('GET', path)).body
+    const range = (from: number, to: number) =>
+      `filter[updated_at][from]=${changed + from}&filter[updated_at][to]=${changed + to}`
+    const found: [string, number][] = []
+    for (const [from, to] of [
+      [0, 0],
+      [-1, 0],
+      [0, 1],
+      [-1, 1],
+    ] as const) {
+      const { status } = await ask('GET', `/api/v4/leads?filter[id][]=${lead}&${range(from, to)}`)
+      found.push([`${from}…${to}`, status])
+    }
+    return found
   }
+  const around = await until('deals around a moment', dealsAround, (found) => found.at(-1)?.[1] === 200)
+  for (const [range, status] of around) tell(`deals within ${range} seconds`, { status, type: '', body: '' })
 
   /* Incoming requests. */
   const now = Math.floor(Date.now() / 1000)

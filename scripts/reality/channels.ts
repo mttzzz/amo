@@ -1,5 +1,5 @@
 import type { Amo } from '../../src/index.ts'
-import { first, type Json, refusal, type Section, type Side, type Tell } from './side.ts'
+import { first, type Json, refusal, type Section, type Side, type Tell, until } from './side.ts'
 
 /* SOURCES, BUTTONS FOR A SITE, SALESBOT, TEMPLATES OF CHATS, TALKS, SHORT LINKS, WEBHOOKS. For an account whose key is of an
    integration with a widget: without one amo refuses sources. Nobody is written to: the bots made here only tag a deal of
@@ -112,7 +112,13 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   await say('a button without domains', 'POST', buttons, { pipeline_id: pipelineId, trusted_websites: [] })
   const button = await say('a button', 'POST', buttons, { pipeline_id: pipelineId, trusted_websites: ['example.com'] })
   const source = name('<button source>', button.body?.source_id)
-  await say('the button', 'GET', `${buttons}/${source}?with=scripts`)
+  const shown = `${buttons}/${source}?with=scripts`
+  await until(
+    'the button is made',
+    async () => (await ask('GET', shown)).body?.creation_status,
+    (state) => state === 'created',
+  )
+  await say('the button', 'GET', shown)
   await say('a domain more', 'PATCH', `${buttons}/${source}`, { trusted_websites: { add: ['example.org'] } })
   await say('an empty change of a button', 'PATCH', `${buttons}/${source}`, {})
   await say('no domain more', 'PATCH', `${buttons}/${source}`, { trusted_websites: { add: [] } })

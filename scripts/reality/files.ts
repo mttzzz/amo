@@ -1,6 +1,6 @@
 import { createFiles, type DriveFile, fileValue } from '../../src/files/index.ts'
 import type { Amo } from '../../src/index.ts'
-import { first, type Json, refusal, type Reply, type Section, type Side, type Tell } from './side.ts'
+import { first, type Json, refusal, type Reply, type Section, type Side, type Tell, until } from './side.ts'
 
 /* AMO DRIVE and the files of cards. Every file made here carries the mark of the run in its name, and by it all are found
    and taken away again. */
@@ -47,24 +47,6 @@ async function bare(method: string, url: string, body?: Uint8Array<ArrayBuffer> 
     /* Bytes of a file. */
   }
   return { status: response.status, type: response.headers.get('content-type')?.split(';')[0], body: parsed }
-}
-
-/* amo does some of what it has answered a moment later: a tie and an untie (202), what a deletion takes off the links, the
-   index of the search. A question that depends on such a write is asked again until it shows what the write makes, for so
-   long at most: what differs then is a difference. */
-const SETTLES_MS = 20_000
-
-async function until<T>(what: string, read: () => Promise<T>, isThere: (value: T) => boolean): Promise<T> {
-  const end = Date.now() + SETTLES_MS
-  for (;;) {
-    const value = await read()
-    if (isThere(value)) return value
-    if (Date.now() >= end) {
-      console.error(`files: ${what}: waited ${SETTLES_MS / 1000} s in vain`)
-      return value
-    }
-    await Bun.sleep(500)
-  }
 }
 
 const driveOf = async (side: Side): Promise<string> =>

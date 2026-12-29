@@ -68,6 +68,24 @@ export function sideOf(at: string, bearer: string, pauseMs: number, mayAsk = () 
   }
 }
 
+/* amo does some of what it has answered a moment later: a tie and an untie (202), what a deletion takes off the links, the
+   index of the search. A question that depends on such a write is asked again until it shows what the write makes, for so
+   long at most: what differs then is a difference. */
+const SETTLES_MS = 20_000
+
+export async function until<T>(what: string, read: () => Promise<T>, isThere: (value: T) => boolean): Promise<T> {
+  const end = Date.now() + SETTLES_MS
+  for (;;) {
+    const value = await read()
+    if (isThere(value)) return value
+    if (Date.now() >= end) {
+      console.error(`${what}: waited ${SETTLES_MS / 1000} s in vain`)
+      return value
+    }
+    await Bun.sleep(500)
+  }
+}
+
 /** What must be the same on both sides: ids by their names, moments and links left out. */
 export function comparable({ names }: Side, value: any, name = ''): any {
   if (Array.isArray(value)) return value.map((item) => comparable({ names } as Side, item, name))
