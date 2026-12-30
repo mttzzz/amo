@@ -1,6 +1,19 @@
 import { z } from '#zod'
 
-import { anything, elementsOf, fields, flag, id, idOrNone, idsOf, number, tags, text, whole } from './values.ts'
+import {
+  anything,
+  elementsOf,
+  escapedText,
+  fields,
+  flag,
+  id,
+  idOrNone,
+  idsOf,
+  number,
+  tags,
+  text,
+  whole,
+} from './values.ts'
 
 /* WHAT A WEBHOOK TELLS, in the names of the API v4. `raw` holds the element as it came: what has no name here is there. */
 
@@ -24,7 +37,7 @@ const authorship = {
 const card = z
   .object({
     id,
-    name: text,
+    name: escapedText,
     price: number,
     status_id: idOrNone,
     old_status_id: idOrNone,
@@ -68,10 +81,49 @@ const NOTE_TYPES: Readonly<Record<number, string>> = {
   5: 'attachment',
   10: 'call_in',
   11: 'call_out',
+  16: 'site_visit',
+  18: 'targeting_in',
+  19: 'targeting_out',
+  24: 'geolocation',
   25: 'service_message',
-  26: 'extended_service_message',
+  28: 'message_cashier',
+  29: 'invoice_paid',
+  32: 'link_followed',
+  34: 'extended_service_message',
+  37: 'key_action_completed',
+  38: 'ai_result',
+  101: 'dropbox_attachment',
   102: 'sms_in',
   103: 'sms_out',
+}
+/* What a text alone tells, by the kind of the note; of the others it is JSON. */
+const ONE_PARAM: Readonly<Record<string, string>> = {
+  common: 'text',
+  key_action_completed: 'text',
+  attachment: 'file_name',
+  link_followed: 'url',
+}
+/* amo writes some of the names in its JSON as its old API did. */
+const OLD_NAMES: Readonly<Record<string, string>> = {
+  UNIQ: 'uniq',
+  DURATION: 'duration',
+  SRC: 'source',
+  LINK: 'link',
+  PHONE: 'phone',
+  FILE_NAME: 'filename',
+}
+const jsonObject = z.record(z.string(), z.unknown())
+
+function paramsOf(note_type: string | null, given: string | null): Record<string, unknown> | null {
+  if (note_type === null || given === null) return null
+  const only = ONE_PARAM[note_type]
+  if (only !== undefined) return { [only]: given }
+  try {
+    const params = jsonObject.parse(JSON.parse(given))
+    return Object.fromEntries(Object.entries(params).map(([name, value]) => [OLD_NAMES[name] ?? name, value]))
+  } catch {
+    return null
+  }
 }
 const note = z
   .object({
@@ -79,27 +131,33 @@ const note = z
     element_id: idOrNone,
     element_type: cardType,
     note_type: whole,
-    /** Of an ordinary note. Of a call and the like it is JSON. */
+    /** Of an ordinary note. Of a call and the like it is JSON, see `params`. */
     text,
     created_by: whole,
     modified_by: whole,
     created_at: whole,
     updated_at: whole,
   })
-  .transform(({ element_id, element_type, note_type, modified_by, ...rest }) => ({
-    ...rest,
-    entity_id: element_id,
-    entity_type: element_type,
-    /** As in `amo.leads.notes`; `null` for a kind we do not know, its number is in `raw`. */
-    note_type: NOTE_TYPES[note_type ?? 0] ?? null,
-    updated_by: modified_by,
-  }))
+  .transform(({ element_id, element_type, note_type: kind, modified_by, ...rest }) => {
+    const note_type = NOTE_TYPES[kind ?? 0] ?? null
+    return {
+      ...rest,
+      entity_id: element_id,
+      entity_type: element_type,
+      /** As in `amo.leads.notes`; `null` for a kind we do not know, its number is in `raw`. */
+      note_type,
+      /** What the note holds, by the names of the API (`uniq`, `duration`, `link` of a call), the values as the hook has them:
+       *  texts as they were written, an `address` as `{ default }`. `null` when it cannot be read. */
+      params: paramsOf(note_type, rest.text),
+      updated_by: modified_by,
+    }
+  })
 export type HookNote = z.output<typeof note>
 
 const task = z
   .object({
     id,
-    text,
+    text: escapedText,
     element_id: idOrNone,
     element_type: cardType,
     task_type: idOrNone,
@@ -141,6 +199,7 @@ export type HookTask = z.output<typeof task>
 const inside = z
   .object({ leads: anything, contacts: anything, companies: anything })
   .catch({ leads: [], contacts: [], companies: [] })
+const formOf = z.object({ source: text, source_uid: text }).catch({ source: null, source_uid: null })
 const incoming = z
   .object({
     uid: z.string().min(1),
@@ -155,14 +214,17 @@ const incoming = z
     data: inside,
     accept_result: inside,
     decline_result: inside,
+    /** The form as it was filled in: the only place where a declined one names its source. */
+    source_data: formOf,
   })
-  .transform(({ lead_id, source, source_name, data, accept_result, decline_result, modified_user_id, ...rest }) => {
+  .transform(({ lead_id, source, data, accept_result, decline_result, modified_user_id, source_data, ...rest }) => {
     const all = (what: 'leads' | 'contacts' | 'companies') => [
       ...new Set([data, accept_result, decline_result].flatMap((from) => idsOf(from[what]))),
     ]
     return {
       ...rest,
-      source_name: source_name ?? source,
+      source_name: rest.source_name ?? source ?? source_data.source,
+      source_uid: rest.source_uid ?? source_data.source_uid,
       updated_by: modified_user_id,
       lead_ids: [...new Set([...(lead_id === null ? [] : [lead_id]), ...all('leads')])],
       contact_ids: all('contacts'),

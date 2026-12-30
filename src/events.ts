@@ -3,11 +3,11 @@ import { z } from '#zod'
 import { readAll, readList } from './answers.ts'
 import { IDS_AT_ONCE, bounded, tooMany } from './by-ids.ts'
 import { AmoError } from './errors.ts'
-import { unescaped } from './notes.ts'
 import { inRange, type Page, pagesOf, rangeQuery, type TimeRange } from './pages.ts'
 import { getOne } from './requests.ts'
 import { selfLinks } from './shapes/common.ts'
 import { extra, softObject } from './shapes/soft.ts'
+import { unescaped } from './text.ts'
 import type { Parts, Transport } from './transport.ts'
 
 /* EVENTS: what has happened in the account, newest first and in no other order. Read only; amo writes them. */

@@ -1,6 +1,7 @@
 import { z } from '#zod'
 
 import type { FilledField } from '../shapes/common.ts'
+import { unescaped } from '../text.ts'
 
 /* Everything in a form is a text. What is known to be a number becomes one; what does not read, or is not there, is `null`:
    one odd value does not take the event with it. */
@@ -15,6 +16,9 @@ export const idOrNone = whole.transform((value) => value || null)
 /** What amo leaves out when there is nothing. */
 export const anything = z.unknown().optional()
 export const text = z.string().nullable().catch(null)
+/** A text amo sends with `&`, `<`, `>` and `"` as entities: the name of a card, a tag, the text of a task. Names of elements,
+ *  notes and what a task was before come as they were written. */
+export const escapedText = text.transform((value) => (value === null ? null : unescaped(value)))
 export const flag = z
   .preprocess(
     (value) => (value === '1' || value === 1 ? true : value === '0' || value === 0 ? false : value),
@@ -39,7 +43,8 @@ function valuesOf(values: unknown): FilledField['values'] {
   const list = isTree(values) && 'value' in values ? [values] : elementsOf(values)
   return list.map((held) => {
     if (!isTree(held)) return { value: held }
-    const { value, enum: enum_id, subtype } = option.parse(held)
+    const { value: given, enum: enum_id, subtype } = option.parse(held)
+    const value = typeof given === 'string' ? unescaped(given) : given
     return { value, ...(enum_id !== null && { enum_id }), ...(subtype !== null && { enum_code: subtype }) }
   })
 }
@@ -55,7 +60,7 @@ export const fields = anything.transform((given): FilledField[] | null => {
   return read.length > 0 ? read : null
 })
 
-const named = z.object({ id, name: z.string() })
+const named = z.object({ id, name: z.string().transform(unescaped) })
 export const tags = anything.transform((given) => elementsOf(given).flatMap((one) => named.safeParse(one).data ?? []))
 
 /** `["5"]`, or `{ "5": { "ID": "5" } }`. */

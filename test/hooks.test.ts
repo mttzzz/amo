@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 
 import { type HookBody, type HookEvent, readBotBlock, readStageAction, readWebhook } from '../src/hooks/index.ts'
 import { fieldValue, isAmoError, phonesOf } from '../src/index.ts'
+import REAL from './fixtures/hooks.json' with { type: 'json' }
 
 /* WHAT AMO SENDS, after the examples of both references: a form with PHP's brackets, every value a text. */
 
@@ -486,4 +487,129 @@ test('the block of a widget in a bot', () => {
   expect(readBotBlock(bodyOf({ token: 't', data: 'text', return_url })).data).toBe('text')
   expect(readBotBlock(bodyOf({ token: 't', return_url })).data).toBeUndefined()
   expect(() => readBotBlock(bodyOf({ data: { a: 1 }, return_url }))).toThrow('unknown_hook')
+})
+
+/* WHAT AMO HAS REALLY SENT (December 2026): `fixtures/hooks.json` holds the bodies of two technical accounts, one of each kind,
+   byte for byte but for the ids, moments and names, which are invented. */
+
+const real = (what: string): HookEvent[] => {
+  const { account, events, rejected } = readWebhook(REAL[what as keyof typeof REAL])
+  expect([account, rejected]).toEqual([{ id: 1_000_001, subdomain: 'example' }, []])
+  return events
+}
+
+test('every body amo has sent is read whole', () => {
+  for (const what of Object.keys(REAL)) expect(real(what), what).toHaveLength(1)
+})
+
+test('names, tags, values of fields and texts of tasks come with entities and are read as they were written', () => {
+  const [lead] = real('leads add')
+  if (lead?.kind !== 'card') throw new Error('no card')
+  const values = lead.card.custom_fields_values?.map((field) => [
+    field.field_name,
+    field.values.map(({ value }) => value),
+  ])
+  expect(Object.fromEntries(values ?? [])).toMatchObject({
+    text: ['a & <b>'],
+    numeric: ['12.5'],
+    checkbox: ['1'],
+    date: ['1790024400'],
+    multiselect: ['Red', 'Green'],
+    radiobutton: ['Green'],
+    smart_address: ['Minsk', 'BY'],
+    url: ['https://example.com/?a=1&b=2'],
+    birthday: ['17.05.1990'],
+    legal_entity: [{ name: 'Example Ltd', inn: '100000001' }],
+    textarea: ['one\ntwo'],
+  })
+  expect(lead.card.tags.map(({ name }) => name)).toEqual(['a', 'b, c'])
+
+  const client = {
+    id: 1,
+    type: 'contact',
+    name: 'Ann &amp; &lt;Co&gt; &quot;x&quot; &amp;lt;',
+    tags: [{ id: 2, name: 'a &amp; b' }],
+  }
+  const { card } = only({ contacts: { add: [client] } }, 'card')
+  expect(card).toMatchObject({ name: 'Ann & <Co> "x" &lt;', tags: [{ name: 'a & b' }] })
+
+  /* What a task was before, its result, a note and an element are not escaped: taken as they come. */
+  const renamed = { id: 3, text: 'a &amp; b', old_text: 'a & &amp; b' }
+  expect(only({ task: { update: [renamed] } }, 'task').task).toMatchObject({ text: 'a & b', old_text: 'a & &amp; b' })
+  expect(real('task update closed')).toMatchObject([{ task: { result: { text: 'done & <b>' }, isCompletedNow: true } }])
+  expect(real('leads note 4')).toMatchObject([{ note: { text: 'a & <b>\nline' } }])
+  expect(real('catalogs add')).toMatchObject([
+    { element: { name: 'a & <b> "q"', custom_fields_values: [{ values: [{ value: 'a & <b> "q"' }] }] } },
+  ])
+})
+
+test('every kind of note is known by its number, with what it holds by the names of the API', () => {
+  const held: Record<string, [string, object]> = {
+    4: ['common', { text: 'a & <b>\nline' }],
+    5: ['attachment', { file_name: 'a b.png' }],
+    11: ['call_out', { uniq: 'u2', duration: 0, source: 'Example', phone: '375290000001' }],
+    16: ['site_visit', { url: 'https://example.com/?a=1&b=2' }],
+    18: ['targeting_in', { campaign: 'c', service: 'facebook' }],
+    19: ['targeting_out', { campaign: 'c', service: 'facebook' }],
+    24: ['geolocation', { text: 'here', longitude: 27.5, latitude: 53.9 }],
+    28: ['message_cashier', { status: 'shown', text: 'a & <b> "q"' }],
+    29: ['invoice_paid', { service: 'Example', text: 'paid' }],
+    32: ['link_followed', { url: 'https://example.com' }],
+    34: ['extended_service_message', { service: 'Example', text: 'a & <b> "q"' }],
+    37: ['key_action_completed', { text: 'a & <b> "q"' }],
+    38: ['ai_result', { talk_id: 7, text: 'a & <b> "q"' }],
+    101: ['dropbox_attachment', { filename: 'a.png', link: null }],
+    102: ['sms_in', { text: 'a & <b> "q"', phone: '375290000001' }],
+    103: ['sms_out', { text: 'x', phone: '375290000001' }],
+  }
+  for (const [number, [note_type, params]] of Object.entries(held))
+    expect(real(`leads note ${number}`), note_type).toMatchObject([
+      { note: { note_type, params, entity_type: 'leads' } },
+    ])
+  expect(real('contacts note 10')).toMatchObject([
+    {
+      note: {
+        note_type: 'call_in',
+        entity_type: 'contacts',
+        params: { duration: 5, call_status: 4, call_result: 'ok' },
+      },
+    },
+  ])
+  expect(real('contacts note 25')).toMatchObject([
+    { note: { note_type: 'service_message', entity_type: 'companies', params: { service: 'Example', text: 'x & y' } } },
+  ])
+
+  /* JSON that is none, and a kind without a name: the text stays, and nothing is made up of it. */
+  const odd = (note_type: number, text: string) =>
+    only({ leads: { note: [{ note: { id: 9, note_type, text } }] } }, 'note').note
+  expect(odd(10, '{"UNIQ":')).toMatchObject({ note_type: 'call_in', params: null, text: '{"UNIQ":' })
+  expect(odd(10, '[1]').params).toBeNull()
+  expect(odd(77, '{"a":1}')).toMatchObject({ note_type: null, params: null })
+})
+
+test('a request names its deal when it comes, and its cards when it is accepted or declined', () => {
+  expect(real('unsorted add add-forms')).toMatchObject([
+    {
+      action: 'add',
+      incoming: { category: 'forms', source_name: '& form', source_uid: 'own-1790000809', lead_ids: [200_071] },
+    },
+  ])
+  expect(real('unsorted delete accept-forms')).toMatchObject([
+    { action: 'accept', incoming: { source_name: null, lead_ids: [200_010], contact_ids: [200_007] } },
+  ])
+  expect(real('unsorted delete decline-forms')).toMatchObject([
+    {
+      action: 'decline',
+      incoming: { source_name: 'form', source_uid: 'own-2', lead_ids: [200_044], contact_ids: [200_012] },
+    },
+  ])
+})
+
+test('who had it before is told of a deal, a client and a task alike', () => {
+  expect(real('leads responsible')).toMatchObject([
+    { action: 'responsible', card: { responsible_user_id: 78, old_responsible_user_id: 77, updated_by: 77 } },
+  ])
+  expect(real('task update given')).toMatchObject([
+    { action: 'update', task: { responsible_user_id: 78, old_responsible_user_id: 77, updated_by: 77 } },
+  ])
 })

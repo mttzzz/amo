@@ -1,15 +1,27 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 (30.12.2026)
 
-What large living accounts have shown.
+Роботу: можно.
 
-**Cured**
+The shape is settled: from here on a change that breaks a caller raises the first number. Since 0.1.0 the library has read a large living account whole without a difference and taken thousands of real forms, and its reader of webhooks has met the bodies amo really sends.
 
-- A completed task whose `result` has no text is read like any other: it went to `rejected`, and a copy lost it. `Task['result']['text']` may be `null` now: a program that reads it as a string is told so by its types.
-- `webhooks.all` and `ensure` no longer put the address of a hook, which often holds a secret, into the url of a request. The hundred and first hook is `invalid` with `limit_reached`.
+**Look at this when you come from 0.1.0**
+
+- `Task['result']['text']` may be `null`: a completed task whose `result` has no text went to `rejected`, and a copy lost it.
+- `readWebhook` takes the entities (`&amp;`) off the names, tags, values of fields and texts of tasks: whoever did it himself does it no more.
 - `tags(…).pages({ query: '0' })` and `{ name: '0' }` are refused (`too_short`): amo takes "0" for nothing and gives every tag.
 
+**`/webhooks`**, compared with 119 bodies of two accounts (`test/fixtures/hooks.json`)
+
+- Every kind of note is known by its number; an extended service message was not (34, not 26).
+- `note.params`: what a call, a message or a file holds, by the names of the API.
+- A declined request names its source.
+- What amo escapes, what it does not tell and how many hooks one doing makes: `docs/facts.md`, `docs/webhooks.md`.
+
+**The client**
+
+- `webhooks.all` and `ensure` no longer put the address of a hook, which often holds a secret, into the url of a request. The hundred and first hook is `invalid` with `limit_reached`.
 - `contacts.pages` and `companies.pages` with a `query` keep the order asked (`order: 'updated_at'`, `direction: 'desc'`) over all their pages: amo cuts such a search by age and orders inside a page only.
 
 **`/walk`**

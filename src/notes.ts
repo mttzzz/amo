@@ -10,7 +10,7 @@ import { changeMany, type Changed, checkId, getOne, removeOne, writeMany, writeO
 import type { EntityType } from './shapes/common.ts'
 import { type Note, noteShape } from './shapes/note.ts'
 import { softObject } from './shapes/soft.ts'
-import { keepable } from './text.ts'
+import { keepable, unescaped } from './text.ts'
 import type { Transport } from './transport.ts'
 
 /* NOTES: what the feed of a card is made of, calls and SMS among them. A note is of one card; `notes(id)` of a card and
@@ -389,9 +389,7 @@ export function createNotesOfKind(transport: Transport, entity_type: NoteEntity)
 const some = z.string().nullish()
 const many = z.union([z.string(), z.number()]).nullish()
 const number = z.coerce.number().nullish()
-/* The text of an ordinary note and of a key action comes back with `&`, `<`, `>` and `"` as entities; no other is escaped. */
-export const unescaped = (escaped: string): string =>
-  escaped.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&amp;', '&')
+/* The text of an ordinary note and of a key action comes back with entities; no other is escaped. */
 const readCall = softObject({
   uniq: many,
   duration: number,

@@ -179,6 +179,20 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - Not seen by ourselves: amo switches a silent address off (over 100 bad answers in two hours, says the reference), and a repeated POST need not switch it on again: delete, then make anew.
 - An account holds 100, the next is 422 «Webhooks limit is reached». The list gives all of them at once, so nobody has to put an address, which often holds a secret, into `filter[destination]` and so into the url.
 
+## What a webhook brings
+
+Bodies of two technical accounts, caught whole (December 2026); one of each kind stands in `test/fixtures/hooks.json`.
+
+- A form (`leads[add][0][id]=…`), one event a request, within a second or two; also two deals made at once are two requests. `account` has `id`, `subdomain` and `_links.self`. The longest body was 5.7 KB (a deal with 15 fields).
+- **Escaped (`&amp;`, `&lt;`, `&gt;`, `&quot;`): the name of a deal, contact, company, their tags, the values of custom fields everywhere, the `text` of a task.** Not escaped: notes, the `result` and the `old_text` of a task, names of elements and of fields, the source of a request.
+- **What is made through the API is not always told:** one account sent `add` of every contact, company and incoming request, the other of none (three tries, also three minutes later), nor of a deal made by `leads/complex`; of plain deals, tasks and of every change both told.
+- A new responsible person is `responsible` and `update` of a deal, but `update` alone of a contact, a company and a task, each with `old_responsible_user_id`. A tie made or undone is an `update` of both cards, with `link_changed=1`, though it moves no `updated_at`.
+- A deleted card has its `id` (a deal its stage and pipeline, a client its `type`); its tasks are told by `task[delete]`. A declined request is `delete` of the deal and of the contact besides `unsorted[delete]`.
+- An incoming request (`unsorted[add]`) has `lead_id` and, under `data`, names and phones but no id of the contact. An accepted one names neither its source nor its form, a declined one both, inside `source_data`.
+- `note_type` is a number: 4 `common`, 5 `attachment`, 10 `call_in`, 11 `call_out`, 16 `site_visit`, 18 `targeting_in`, 19 `targeting_out`, 24 `geolocation`, 25 `service_message`, 28 `message_cashier`, 29 `invoice_paid`, 32 `link_followed`, 34 `extended_service_message`, 37 `key_action_completed`, 38 `ai_result`, 101 `dropbox_attachment`, 102 `sms_in`, 103 `sms_out`. `text` is the text itself of 4 and 37, the name of the file of 5, the address of 32, JSON of all the others; that of a call has the names `UNIQ`, `DURATION`, `SRC`, `LINK`, `PHONE`.
+- Dates as texts are of two clocks: `date_create` of a note is the account's time, `date_create`, `last_modified` and `complete_till` of a task are UTC. Take the seconds: `created_at`, `updated_at`, `complete_before`.
+- Not seen by ourselves: hooks of talks, messages, templates and buyers, the action of a pipeline and the block of a bot; when amo comes again after a refusal.
+
 ## Notes
 
 - **Types a key writes**: `common`, `call_in`, `call_out`, `service_message`, `extended_service_message`, `message_cashier`, `geolocation`, `sms_in`, `sms_out`, `attachment`, `dropbox_attachment`, `site_visit`, `link_followed`, `targeting_in`, `targeting_out` (`service: facebook` only), `invoice_paid`, `key_action_completed`, `ai_result`. `zoom_meeting` is known too (`conference.duration`, `recordings[].type`), but no note of it was accepted («conference fields is invalid»). Refused: `mail_message`, `amomail_message`, `lead_created`, `lead_auto_created`, `lead_status_changed`, `contact_created`, `company_created`, `task_result`, `chat_message`, `entity_merged`.

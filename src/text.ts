@@ -15,3 +15,7 @@ export const trimmed = (text: string): string => text.replace(/^[ \t\n\r\v]+|[ \
 /** A text a database takes: without U+0000 and with whole characters only. Some fields of old accounts have others, in an
  *  answer of the API and in a webhook alike. */
 export const storable = (text: string): string => text.replaceAll('\0', '').replaceAll(/\p{Surrogate}/gu, '\uFFFD')
+
+/** Of a text amo gives with `&`, `<`, `>` and `"` as entities. */
+export const unescaped = (escaped: string): string =>
+  escaped.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&quot;', '"').replaceAll('&amp;', '&')

@@ -34,7 +34,7 @@ export type HookCard = {
 }
 export type HookNote = {
   id: number
-  /** Of an ordinary note. Of a call and the like it is JSON. */
+  /** Of an ordinary note. Of a call and the like it is JSON, see `params`. */
   text: string | null
   created_by: number | null
   created_at: number | null
@@ -43,6 +43,9 @@ export type HookNote = {
   entity_type: 'companies' | 'contacts' | 'customers' | 'leads' | null
   /** As in `amo.leads.notes`; `null` for a kind we do not know, its number is in `raw`. */
   note_type: string | null
+  /** What the note holds, by the names of the API (`uniq`, `duration`, `link` of a call), the values as the hook has them:
+   *  texts as they were written, an `address` as `{ default }`. `null` when it cannot be read. */
+  params: Record<string, unknown> | null
   updated_by: number | null
 }
 export type HookTask = {
@@ -70,10 +73,10 @@ export type HookTask = {
 export type HookIncoming = {
   uid: string
   category: string | null
-  source_uid: string | null
   pipeline_id: number | null
   created_at: number | null
   source_name: string | null
+  source_uid: string | null
   updated_by: number | null
   lead_ids: number[]
   contact_ids: number[]
