@@ -3,17 +3,18 @@
 import { badBody, batch } from './cards.ts'
 import { readFilters } from './list.ts'
 import {
+  type Ctx,
   fail,
+  type FieldError,
+  isNothing,
   isObject,
+  type ItemErrors,
   link,
   NO_CONTENT,
   problem,
   refused,
-  requestId,
-  type Ctx,
-  type FieldError,
-  type ItemErrors,
   type Reply,
+  requestId,
 } from './reply.ts'
 import type { EntityType, Tag } from './types.ts'
 import { cutShort } from './values.ts'
@@ -41,15 +42,18 @@ export function listTags(ctx: Ctx): Reply {
   for (const [name, parts] of filters) {
     const values: string[] = parts.map((part: { value: string }) => part.value)
     const [value = ''] = values
-    if (name === 'id') tags = tags.filter((tag) => values.includes(String(tag.id)))
+    if (isNothing(value)) for (const { param } of parts) ctx.ignore(param)
+    else if (name === 'id') tags = tags.filter((tag) => values.includes(String(tag.id)))
     else if (name === 'name')
       // One name; a list of them finds nothing.
       tags = parts[0].keys.length > 0 ? [] : tags.filter((tag) => tag.name.toLowerCase() === value.toLowerCase())
     else if (name === 'query') tags = tags.filter((tag) => tag.name.toLowerCase().includes(value.toLowerCase()))
     else for (const part of parts) ctx.ignore(part.param)
   }
-  const query = ctx.query.get('query')
-  if (query) tags = tags.filter((tag) => tag.name.toLowerCase().includes(query.toLowerCase()))
+  // A blank is searched for here, unlike in the lists of cards.
+  const query = ctx.query.get('query') ?? ''
+  if (query === '0') ctx.ignore('query=0')
+  else if (query) tags = tags.filter((tag) => tag.name.toLowerCase().includes(query.toLowerCase()))
   tags = tags.toSorted((a, b) => a.id - b.id)
 
   const limit = Math.min(Number(ctx.query.get('limit')) || DEFAULT_LIMIT, AT_ONCE)

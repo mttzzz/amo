@@ -97,6 +97,23 @@ const CARDS_AT_ONCE = 50
 const SKEW = 30
 const FRESH_PLACE: Place = { offset: 0, seen: [], stale: 0, tries: 0 }
 
+/* amo dates the event of a letter or a call by that letter or call and adds it later, and a few other types come late too:
+   three letters of four are not there at the next five minute tick, one call of four. All the rest are late by seconds,
+   which the overlap of a pass covers. So these types alone are read a day back, once an hour: in an account that lives by
+   chats a day of messages is dozens of pages, too many for every tick. */
+const LATE_TYPES = [
+  'incoming_mail',
+  'outgoing_mail',
+  'incoming_call',
+  'outgoing_call',
+  'entity_direct_message',
+  'lead_added',
+  'incoming_chat_message',
+  'outgoing_chat_message',
+]
+const LATE_REACH = DAY
+const LATE_EVERY = 3600
+
 /* A next page begins this much before the end of the last one: that many may leave the list between two questions, and
    more only costs a page read again. Two at least: one element whose id cannot be read at a seam must not stop it. */
 const overlapOf = (size: number): number => Math.max(2, Math.ceil(size / 25))
@@ -236,7 +253,14 @@ function checkCards<T>(listing: Listing<T>, items: readonly T[], cards: readonly
   if (items.some((item) => isStranger(item))) fail(listing, 'filter_ignored')
 }
 
+/* What a cursor keeps of the machine's clock: seconds ahead of amo's, two that differ a little taken for one. */
+const skewOf = (now: number, heard: number): number => (Math.abs(now - heard) > SKEW ? Math.round(now - heard) : 0)
+
 const isDone = ({ left, todo }: Cursor): boolean => left === null && (todo === undefined || todo.isWaiting)
+
+/* A window of the reading of the late types. */
+const isLate = ({ late }: Cursor, { lane }: Window): boolean => late !== undefined && lane === 1
+const typesOf = (cursor: Cursor, window: Window) => (isLate(cursor, window) ? cursor.late?.types : cursor.types)
 
 function stepOf(cursor: Cursor, items: ItemOf<Feed>[] = [], rejected: Rejected[] = []): Outcome {
   return { feed: cursor.feed, items, rejected, gone: [], letGo: [], cursor, done: isDone(cursor) }
@@ -256,7 +280,9 @@ function close(cursor: Cursor, window: Window, items: ItemOf<Feed>[], rejected: 
   const isOver = rest.from > rest.to
   /* A pass of changes is over: all up to its end has been read. */
   const read = isOver && cursor.mode === 'changes' && { since: left.to, ...(cursor.follow && { read: left.to }) }
-  return stepOf({ ...cursor, window: null, left: isOver ? null : rest, ...read }, items, rejected)
+  const { late, ...past } = cursor
+  const kept = late && rest.from < late.until ? cursor : past
+  return stepOf({ ...kept, window: null, left: isOver ? null : rest, ...read }, items, rejected)
 }
 
 /** A window that has held many elements is made narrower, one that has held few and was not cut by the pass wider. */
@@ -278,15 +304,24 @@ function resized(ctx: Context, cursor: Cursor, window: Window, count: number): P
   return { width: Math.min(width, ceiling.width * 2), ceiling: undefined }
 }
 
+/* A window that ends at `end` is begun anew half as wide, and so are those after it for a while. */
+function split(cursor: Cursor, from: number, end: number, isDeaf = cursor.ceiling?.isDeaf): Outcome {
+  const left = cursor.newest && cursor.left ? { from: cursor.left.from, to: end } : cursor.left
+  const width = Math.floor((end - from + 1) / 2)
+  const ceiling = { width, windows: WINDOWS_BEFORE_WIDER, ...(isDeaf && { isDeaf }) }
+  return stepOf({ ...cursor, left, window: null, width, ceiling })
+}
+
 /* amo has not answered: ask less. A shorter range first; where there is none, a smaller page; where there is none either,
-   the same twice more. `full`: elements to a page of this list before any halving, absent where a page cannot be cut. */
+   the same twice more. `full`: elements to a page of this list before any halving, absent where a page cannot be cut.
+   `canProbe`: before the range is halved, it is asked where its elements lie. */
 function recover(
   cursor: Cursor,
   window: Window,
   error: unknown,
-  { canSplit, full }: { canSplit: boolean; full?: number },
+  { canSplit, canProbe, full }: { canSplit: boolean; canProbe?: boolean; full?: number },
 ): Outcome {
-  if (!isAmoError(error, 'unavailable')) throw error
+  if (!isAmoError(error, 'unavailable') || isLate(cursor, window)) throw error
   const again = (changed: Partial<Window>): Outcome => ({
     ...stepOf({ ...cursor, window: { ...window, ...changed } }),
     failure: error,
@@ -295,12 +330,12 @@ function recover(
   if (window.offset > 0 && window.tries === 0) return again({ tries: 1 })
   const end = window.at ?? window.to
   const span = end - window.from + 1
-  if (canSplit && span > 1) {
-    const left = cursor.newest && cursor.left ? { from: cursor.left.from, to: end } : cursor.left
-    const width = Math.floor(span / 2)
-    const ceiling = { width, windows: WINDOWS_BEFORE_WIDER }
-    return { ...stepOf({ ...cursor, left, window: null, width, ceiling }), failure: error }
+  if (canProbe && window.probe === undefined && !cursor.ceiling?.isDeaf && span > 1) {
+    const due: Window = { ...FRESH_PLACE, from: window.from, to: window.to, probe: 'due' }
+    return { ...stepOf({ ...cursor, window: due }), failure: error }
   }
+  if (canSplit && span > 1)
+    return { ...split(cursor, window.from, end, window.probe === 'due' || undefined), failure: error }
   const halved = window.halved ?? 0
   if (full !== undefined && sizeOf(full, halved + 1) < sizeOf(full, halved)) {
     /* A crowded second goes on from the same page number: smaller pages of that number begin earlier, none is missed. */
@@ -327,7 +362,45 @@ async function incomingStages({ transport }: Context): Promise<[number, number][
   )
 }
 
+/* By `id` amo sorts all that a window holds, and where a bulk change lies it does not answer; by `updated_at` it does. So
+   the first page of a silent window is asked by that order, from the end the walk comes from: it tells where the elements
+   lie and how close, and a window of the right width is laid there, read by `id` as all are. Nothing is skipped on the
+   page's word: what lies beyond the first element it found is read as a window of its own, and whoever does not obey the
+   order (tasks, newest first) is halved as before. */
+async function probeStep(ctx: Context, cursor: Cursor, window: Window): Promise<Outcome> {
+  const listing = listingOf(cursor, window, ctx.with)
+  const { 'order[id]': _, ...query } = listing.query
+  const byTime = { ...listing, query: { ...query, 'order[updated_at]': cursor.newest ? 'desc' : 'asc' } }
+  let sheet: Sheet<ItemOf<Feed>>
+  try {
+    sheet = await readSheet(ctx.transport, byTime, ctx.size, 1)
+  } catch (error) {
+    return recover(cursor, window, error, { canSplit: true, full: ctx.size })
+  }
+  checkTimes(byTime, sheet.items, 'updated_at', window)
+  checkTypes(byTime, sheet.items, cursor.types)
+  const { items, rejected } = sheet
+  const { from, to } = window
+  const times = items
+    .map((item): number => Reflect.get(item, 'updated_at'))
+    .filter((time) => time >= from && time <= to)
+  const sign = cursor.newest ? -1 : 1
+  const isOrdered = times.every((time, index) => (time - (times[index - 1] ?? time)) * sign >= 0)
+  if (times.length === 0 || !isOrdered) return { ...split(cursor, from, to, true), items, rejected }
+
+  const [low, high] = [Math.min(...times), Math.max(...times)]
+  const half = Math.floor((to - from + 1) / 2)
+  const width = Math.min(half, Math.max(1, Math.floor(((high - low + 1) * ctx.windowItems) / sheet.count)))
+  const range = cursor.newest
+    ? { from: high < to ? high + 1 : Math.max(from, to - width + 1), to }
+    : { from, to: low > from ? low - 1 : Math.min(to, from + width - 1) }
+  const ceiling = { width: half, windows: WINDOWS_BEFORE_WIDER }
+  const laid: Window = { ...FRESH_PLACE, ...range, probe: 'done' }
+  return stepOf({ ...cursor, width, ceiling, window: laid }, items, rejected)
+}
+
 async function timedStep(ctx: Context, cursor: Cursor, window: Window): Promise<Outcome> {
+  if (window.probe === 'due') return probeStep(ctx, cursor, window)
   const isSecondLook = window.lane === 1
   if (isSecondLook && cursor.incoming === undefined) {
     let incoming: [number, number][]
@@ -346,7 +419,7 @@ async function timedStep(ctx: Context, cursor: Cursor, window: Window): Promise<
   try {
     sheet = await readSheet(ctx.transport, listing, at.limit, at.page)
   } catch (error) {
-    return recover(cursor, window, error, { canSplit: true, full: ctx.size })
+    return recover(cursor, window, error, { canSplit: true, canProbe: !isSecondLook, full: ctx.size })
   }
   const { place, isEnd } = take(size, listing, sheet, at, window, 'asc')
   checkTimes(listing, sheet.items, 'updated_at', window)
@@ -362,7 +435,8 @@ async function timedStep(ctx: Context, cursor: Cursor, window: Window): Promise<
   if (!isEnd) return stepOf({ ...cursor, window: moved(window, place) }, items, rejected)
   if (isSecondLook) return close(cursor, window, items, rejected)
 
-  const sized = resized(ctx, cursor, window, place.offset)
+  /* A window laid by the probe tells nothing of how wide the next should be: its width is known already. */
+  const sized = window.probe ? {} : resized(ctx, cursor, window, place.offset)
   /* The requests amo has not taken yet are left out of the list of deals: they are asked for by their stages. */
   if (cursor.feed !== 'leads' || cursor.incoming?.length === 0) {
     return close({ ...cursor, ...sized }, window, items, rejected)
@@ -446,15 +520,17 @@ async function buyersStep(ctx: Context, cursor: Cursor, window: Window): Promise
 /* A second that does not fit a page is read twice, in pages of two sizes: inside a second amo has no order, its pages
    overlap and may leave one out, the same way for the same page size. The fewer to a page the more it leaves out, so the
    second reading takes the most amo gives. The range ends a second later, a range that ends on the second holds only a
-   part of it. */
+   part of it; and that part is asked for once more by itself, when the second is above a page: of a second of a thousand
+   events the wider ranges have all left out one that this one gives. */
 async function clusterStep(
   ctx: Context,
   cursor: Cursor,
   window: Window,
-  { at, isSecond, page }: NonNullable<Window['cluster']>,
+  { at, isSecond, page, isAlone }: NonNullable<Window['cluster']>,
 ): Promise<Outcome> {
-  const listing = eventsListing(cursor, { from: at, to: at + 1 }, ctx.with)
-  const full = !isSecond ? ctx.size : ctx.size === MOST_TO_A_PAGE ? otherSize(ctx.size) : MOST_TO_A_PAGE
+  const listing = eventsListing(cursor, { from: at, to: isAlone ? at : at + 1 }, typesOf(cursor, window), ctx.with)
+  const other = ctx.size === MOST_TO_A_PAGE ? otherSize(ctx.size) : MOST_TO_A_PAGE
+  const full = isAlone ? MOST_TO_A_PAGE : isSecond ? other : ctx.size
   const limit = sizeOf(full, window.halved)
   let sheet: Sheet<ItemOf<Feed>>
   try {
@@ -469,14 +545,11 @@ async function clusterStep(
   if (stale >= STALE || page >= MOST_CLUSTER_PAGES) fail(listing, 'same_page')
   const read = { ...window, offset: window.offset + sheet.count, tries: 0, stale }
   const { items, rejected } = sheet
-  if (!isLast(sheet, limit)) {
-    const cluster = { at, isSecond, page: page + 1 }
-    return stepOf({ ...cursor, window: { ...read, seen: ids, cluster } }, items, rejected)
-  }
-  if (!isSecond) {
-    const next = { ...read, seen: [], stale: 0, cluster: { at, isSecond: true, page: 1 } }
-    return stepOf({ ...cursor, window: next }, items, rejected)
-  }
+  const ask = (cluster: NonNullable<Window['cluster']>, seen: Window['seen']) =>
+    stepOf({ ...cursor, window: { ...read, seen, stale: cluster.page === 1 ? 0 : stale, cluster } }, items, rejected)
+  if (!isLast(sheet, limit)) return ask({ at, isSecond, page: page + 1, ...(isAlone && { isAlone }) }, ids)
+  if (!isAlone && !isSecond) return ask({ at, isSecond: true, page: 1 }, [])
+  if (!isAlone && page > 1) return ask({ at, isSecond, page: 1, isAlone: true }, [])
   const { cluster: _, ...rest } = read
   if (at - 1 >= window.from) {
     return stepOf({ ...cursor, window: { ...rest, seen: [], stale: 0, at: at - 1 } }, items, rejected)
@@ -489,7 +562,7 @@ async function clusterStep(
 async function eventsStep(ctx: Context, cursor: Cursor, window: Window): Promise<Outcome> {
   if (window.cluster) return clusterStep(ctx, cursor, window, window.cluster)
   const at = window.at ?? window.to
-  const listing = eventsListing(cursor, { from: window.from - 1, to: at + 1 }, ctx.with)
+  const listing = eventsListing(cursor, { from: window.from - 1, to: at + 1 }, typesOf(cursor, window), ctx.with)
   const size = sizeOf(ctx.size, window.halved)
   let sheet: Sheet<ItemOf<Feed>>
   try {
@@ -626,9 +699,42 @@ async function followStep(ctx: Context, cursor: Cursor, todo: Todo, ask: Ask, he
 function openWindow(cursor: Cursor, { from, to }: { from: number; to: number }): Window {
   const family = familyOf(cursor.feed)
   if (family === 'whole' || family === 'buyers') return { ...FRESH_PLACE, from, to }
+  const { late } = cursor
+  if (late && from < late.until) {
+    return { ...FRESH_PLACE, from, to: Math.min(late.until - 1, from + late.width - 1), lane: 1 }
+  }
   return cursor.newest
     ? { ...FRESH_PLACE, from: Math.max(from, to - cursor.width + 1), to }
     : { ...FRESH_PLACE, from, to: Math.min(to, from + cursor.width - 1) }
+}
+
+/* A pass of events that is due for it begins a day before the end of the last one, and asks all before its own beginning
+   for the late types alone. */
+function lateFirst(cursor: Cursor, { from, to }: { from: number; to: number }): Cursor {
+  const types = LATE_TYPES.filter((type) => cursor.types?.includes(type) ?? true)
+  const isDue = cursor.lateAt === undefined || Math.abs(to - cursor.lateAt) >= LATE_EVERY
+  if (types.length === 0 || !isDue) return cursor
+  const start = Math.max(2, (cursor.read ?? cursor.since) - LATE_REACH)
+  if (start >= from) return { ...cursor, lateAt: to }
+  const late = { until: from, width: LATE_REACH, types, fails: 0 }
+  return { ...cursor, lateAt: to, late, left: { from: start, to } }
+}
+
+/* The late reading may fail in any way without stopping the feed: a type the account does not know is left out of it, a
+   silence is asked narrower, and what still does not answer is let go until the next time. */
+function lateStalled(cursor: Cursor, window: Window, error: unknown): Outcome {
+  const { late, left } = cursor
+  if (!late || !left || !isLate(cursor, window) || !isAmoError(error) || isOfAll(error)) throw error
+  const named = error.faults.find(({ path }) => path === 'filter.type')?.name
+  if (named !== undefined && late.types.includes(named) && late.types.length > 1) {
+    return stepOf({ ...cursor, window: null, late: { ...late, types: late.types.filter((type) => type !== named) } })
+  }
+  if (error.kind === 'unavailable' && late.fails + 1 < MOST_FAILS) {
+    const width = Math.max(1, Math.floor(((window.at ?? window.to) - window.from + 1) / 2))
+    return { ...stepOf({ ...cursor, window: null, late: { ...late, width, fails: late.fails + 1 } }), failure: error }
+  }
+  const { late: _, ...rest } = cursor
+  return { ...stepOf({ ...rest, window: null, left: { from: late.until, to: left.to } }), failure: error }
 }
 
 /* A pass of changes is bounded by amo's clock, not by this machine's: one that runs ahead would call unread seconds read.
@@ -654,8 +760,13 @@ function onAmoClock(now: number, before: Cursor, step: Outcome, heard: number): 
       return { ...step, cursor: { ...step.cursor, left: rest, window: null, skew, clock: heard }, done: false }
     }
     const { clock: _, ...cursor } = step.cursor
-    const past = { since: Math.min(since, clock), ...(read !== undefined && { read: Math.min(read, clock) }) }
-    return { ...step, cursor: { ...cursor, ...past, skew: Math.abs(skew) > SKEW ? skew : 0 } }
+    const { lateAt } = cursor
+    const past = {
+      since: Math.min(since, clock),
+      ...(read !== undefined && { read: Math.min(read, clock) }),
+      ...(lateAt !== undefined && { lateAt: Math.min(lateAt, clock) }),
+    }
+    return { ...step, cursor: { ...cursor, ...past, skew: skewOf(now, heard) } }
   }
   /* A machine behind: the pass is stretched to amo's present. */
   const to = known === undefined ? Math.max(left.to, heard) : left.to
@@ -671,7 +782,12 @@ function pinned(cursor: Cursor): Cursor {
 
 async function moveOn(ctx: Context, given: Cursor, heard: () => number): Promise<Outcome> {
   const ask = nextAsk(given)
-  if (ask && given.todo) return followStep(ctx, given, given.todo, ask, heard)
+  if (ask && given.todo) {
+    const step = await followStep(ctx, given, given.todo, ask, heard)
+    /* A follow-up hears amo's clock too: what was heard before the machine's was set anew does not outlive it. */
+    if (Number.isNaN(heard())) return step
+    return { ...step, cursor: { ...step.cursor, skew: skewOf(ctx.now(), heard()) } }
+  }
 
   let cursor = given
   let { left } = cursor
@@ -684,13 +800,24 @@ async function moveOn(ctx: Context, given: Cursor, heard: () => number): Promise
     const { incoming: _, todo, ...kept } = cursor
     left = { from, to: Math.max(from, ctx.now() - (cursor.skew ?? 0)) }
     cursor = { ...kept, left, window: null, ...(todo && { todo: { ...todo, isWaiting: false } }) }
+    if (familyOf(cursor.feed) === 'events') {
+      cursor = lateFirst(cursor, left)
+      left = cursor.left ?? left
+    }
   }
   const window = cursor.window ?? openWindow(cursor, left)
   cursor = { ...cursor, window }
   const family = familyOf(cursor.feed)
   let step: Outcome
-  if (family === 'events') step = followed(await eventsStep(ctx, cursor, window), left.from)
-  else if (family === 'whole') step = await wholeStep(ctx, cursor, window)
+  if (family === 'events') {
+    /* What the events ask is asked again from where the pass reads all types. */
+    const since = cursor.late?.until ?? left.from
+    try {
+      step = followed(await eventsStep(ctx, cursor, window), since)
+    } catch (error) {
+      step = lateStalled(cursor, window, error)
+    }
+  } else if (family === 'whole') step = await wholeStep(ctx, cursor, window)
   else step = await (family === 'buyers' ? buyersStep : timedStep)(ctx, cursor, window)
   /* A question that got no answer has told no time. */
   return cursor.mode === 'changes' && !Number.isNaN(heard()) ? onAmoClock(ctx.now(), cursor, step, heard()) : step

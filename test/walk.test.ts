@@ -2350,6 +2350,470 @@ describe('small things a project would notice', () => {
   })
 })
 
+const LATE =
+  'incoming_mail,outgoing_mail,incoming_call,outgoing_call,entity_direct_message,lead_added,incoming_chat_message,outgoing_chat_message'
+
+/* One run of a cursor of events: the moments of what it gives, what failed, and what it has asked. */
+async function ran(bench: Bench, cursor: Cursor<'events'>) {
+  const times: number[] = []
+  const ids = new Set<string>()
+  const failures: AmoError[] = []
+  const gone: Gone[] = []
+  let at = cursor
+  const before = bench.server.requests.length
+  for await (const step of bench.walk.run([at])) {
+    at = step.cursor
+    if (step.feed === 'events') {
+      for (const event of step.items) ids.add(event.id)
+      times.push(...step.items.map((event) => event.created_at))
+    }
+    gone.push(...step.gone)
+    if (step.failure) failures.push(step.failure)
+  }
+  const events = bench.server.requests.slice(before).filter(({ path }) => path === '/api/v4/events')
+  return { times, ids, failures, gone, cursor: at, asked: events.map(({ query }) => new URLSearchParams(query)) }
+}
+const called = (bench: Bench, at: number) => emit(bench.server.world, 'incoming_call', { type: 'leads', id: 1 }, at)
+const typesOf = (queries: URLSearchParams[]) => queries.map((query) => query.get('filter[type]'))
+/* amo's refusal of a type it does not know: it names the first one. */
+const unknownType = (value?: string) =>
+  new Response(JSON.stringify({ errors: { key: 'type', ...(value && { value }) }, detail: 'Invalid params.' }), {
+    status: 400,
+    headers: { 'content-type': 'application/problem+json' },
+  })
+
+describe('the events that come late', () => {
+  test('a call dated an hour back and added now is read by the next reading back, which comes once an hour', async () => {
+    const bench = await start({ leads: [{ id: 1 }] })
+    const first = await ran(bench, bench.walk.changes('events'))
+    bench.clock.now += 300
+    called(bench, bench.clock.now - 3600)
+    const soon = await ran(bench, first.cursor)
+    expect(soon.times).toEqual([])
+    expect(typesOf(soon.asked)).toEqual([null])
+    bench.clock.now += 3600
+    /* Of another type, a few seconds late: the overlap of the pass reads it, not the reading back. */
+    emit(bench.server.world, 'common_note_added', { type: 'leads', id: 1 }, T + 100)
+    const later = await ran(bench, soon.cursor)
+    expect(later.times).toEqual([T + 300 - 3600, T + 100])
+    expect(typesOf(later.asked)).toEqual([LATE, null])
+    /* A day back from where the last pass ended, to where this one begins to read all types. */
+    expect(Number(later.asked[0]!.get('filter[created_at][from]'))).toBe(T + 300 - 86_400 - 1)
+    expect(later.cursor.late).toBeUndefined()
+    bench.clock.now += 300
+    expect(typesOf((await ran(bench, later.cursor)).asked)).toEqual([null])
+  })
+
+  test('are read back a day whatever the overlap, and only those of the types of the cursor', async () => {
+    const passes = async (options: Parameters<Walk['changes']>[1]) => {
+      const bench = await start({ leads: [{ id: 1 }] })
+      const first = await ran(bench, bench.walk.changes('events', options))
+      bench.clock.now += 3600
+      called(bench, bench.clock.now - 80_000)
+      return ran(bench, first.cursor)
+    }
+    expect((await passes({ overlap: 0 })).times).toHaveLength(1)
+    const narrow = await passes({ types: ['incoming_call', 'common_note_added'], follow: false })
+    expect(typesOf(narrow.asked)).toEqual(['incoming_call', 'incoming_call,common_note_added'])
+    expect(narrow.times).toHaveLength(1)
+    const none = await passes({ types: ['common_note_added'], follow: false })
+    expect(typesOf(none.asked)).toEqual(['common_note_added'])
+  })
+
+  test('leave alone an overlap that reaches further than the reading back', async () => {
+    const bench = await start({ leads: [{ id: 1 }] })
+    const first = await ran(bench, bench.walk.changes('events', { overlap: 3 * 86_400 }))
+    bench.clock.now += 3600
+    called(bench, bench.clock.now - 2 * 86_400)
+    const later = await ran(bench, first.cursor)
+    expect(later.times).toEqual([T + 3600 - 2 * 86_400])
+    expect(typesOf(later.asked)).toEqual([null])
+  })
+
+  test('a type the account does not know is left out of the reading back, the rest are read', async () => {
+    const bench = await through(
+      (server) => async (url, init) => {
+        const types = asked(url).get('filter[type]')?.split(',') ?? []
+        const unknown = types.find((type) => type.endsWith('_mail'))
+        return unknown ? unknownType(unknown) : server.fetch(url, init)
+      },
+      { leads: [{ id: 1 }] },
+    )
+    const first = await ran(bench, bench.walk.changes('events'))
+    bench.clock.now += 3600
+    called(bench, bench.clock.now - 3000)
+    const later = await ran(bench, first.cursor)
+    expect(later.failures).toEqual([])
+    expect(later.times).toHaveLength(1)
+    expect(typesOf(later.asked)).toEqual([
+      LATE.split(',')
+        .filter((type) => !type.endsWith('_mail'))
+        .join(),
+      null,
+    ])
+  })
+
+  test.each([
+    ['refused without a name', () => unknownType(), 1],
+    ['refused for a type that is not asked', () => unknownType('nothing'), 1],
+    ['refused by a right', () => new Response('{"detail":"Forbidden"}', { status: 403 }), 0],
+    ['never answered', () => new Response('<html></html>', { status: 504 }), 3],
+  ])('a reading back %s is let go, is told, and stops nothing', async (name, answer, failures) => {
+    const bench = await through(
+      (server) => async (url, init) =>
+        asked(url).get('filter[type]') && !url.includes('account') ? answer() : server.fetch(url, init),
+      { leads: [{ id: 1 }, { id: 2 }] },
+    )
+    const first = await ran(bench, bench.walk.changes('events'))
+    bench.clock.now += 3600
+    bench.server.world.leads.get(2)!.is_deleted = true
+    emit(bench.server.world, 'lead_deleted', { type: 'leads', id: 2 }, bench.clock.now - 60)
+    const later = await ran(bench, first.cursor)
+    if (name !== 'refused by a right') expect(later.failures).toHaveLength(failures)
+    expect(later.gone.map(({ id }) => id)).toEqual([2])
+    expect(later.cursor.left).toBeNull()
+    expect(later.cursor.late).toBeUndefined()
+    /* The pass goes on from where it reads all types, not from a day back. */
+    expect(Number(later.asked.at(-1)!.get('filter[created_at][from]'))).toBeGreaterThan(T - 700)
+    /* Not asked again before its hour. */
+    bench.clock.now += 300
+    expect(typesOf((await ran(bench, later.cursor)).asked)).toEqual([null])
+  })
+
+  test.each([3600, -3600])('come on time to a machine whose clock is %d seconds off amo', async (skew) => {
+    const { amo, clock, server } = await start({ leads: [{ id: 1 }] })
+    const walk = createWalk(amo, { now: () => clock.now + skew })
+    const bench: Bench = { walk, amo, clock, server }
+    let cursor = (await ran(bench, walk.changes('events', { since: T }))).cursor
+    clock.now += 60
+    called(bench, clock.now - 3600)
+    let seen = 0
+    for (let tick = 0; tick < 13; tick += 1) {
+      clock.now += 300
+      const out = await ran(bench, cursor)
+      cursor = out.cursor
+      seen += out.ids.size
+    }
+    expect(seen).toBeGreaterThan(0)
+  })
+
+  test('come on time when the machine clock is set anew and only follow-ups have heard amo since', async () => {
+    const { amo, clock, server } = await start({ leads: [{ id: 1 }, { id: 2 }] })
+    let skew = 3600
+    const walk = createWalk(amo, { now: () => clock.now + skew })
+    const bench: Bench = { walk, amo, clock, server }
+    let cursor = (await ran(bench, walk.changes('events', { since: T }))).cursor
+    clock.now += 60
+    server.world.leads.get(2)!.is_deleted = true
+    emit(server.world, 'lead_deleted', { type: 'leads', id: 2 }, clock.now - 10)
+    /* The pass is stopped with its events read and its question not asked. */
+    do cursor = (await walk.step(cursor)).cursor
+    while (cursor.left !== null)
+    expect(cursor.todo).toBeDefined()
+    skew = 0
+    clock.now += 60
+    cursor = (await ran(bench, cursor)).cursor
+    clock.now += 3600
+    called(bench, clock.now - 80_000)
+    expect((await ran(bench, cursor)).times).toContain(clock.now - 80_000)
+  })
+
+  test('are read through the pages of the reading back, stopped at any step, and the pass is done after it', async () => {
+    const bench = await start({ leads: [{ id: 1 }] }, { pageSize: 5 })
+    let cursor = (await ran(bench, bench.walk.changes('events'))).cursor
+    bench.clock.now += 3600
+    for (const index of range(1, 40)) called(bench, T - index * 1000)
+    const times = new Set<number>()
+    for (let steps = 0; steps < 100; steps += 1) {
+      const walk = createWalk(bench.amo, { now: () => bench.clock.now, pageSize: 5 })
+      const step = await walk.step(JSON.parse(JSON.stringify(cursor)) as Cursor<'events'>)
+      cursor = step.cursor
+      if (step.feed === 'events') for (const event of step.items) times.add(event.created_at)
+      if (step.done) break
+    }
+    expect(cursor.left).toBeNull()
+    expect(times.size).toBe(40)
+  })
+
+  test('an account that closes on the reading back ends the run: it is no fault of that question', async () => {
+    const bench = await start({ leads: [{ id: 1 }] })
+    const first = await ran(bench, bench.walk.changes('events'))
+    bench.clock.now += 3600
+    bench.server.trap('not_paid', { on: 'GET /api/v4/events', times: 1 })
+    expect((await refusalOf(ran(bench, first.cursor))).kind).toBe('not_paid')
+  })
+
+  test('a silent reading back is asked narrower, and what is read of it stays read', async () => {
+    let silences = 0
+    const bench = await through(
+      (server) => async (url, init) => {
+        const query = asked(url)
+        const span = Number(query.get('filter[created_at][to]')) - Number(query.get('filter[created_at][from]'))
+        if (!query.get('filter[type]') || span <= 50_000) return server.fetch(url, init)
+        silences += 1
+        return unanswered()
+      },
+      { leads: [{ id: 1 }] },
+    )
+    const first = await ran(bench, bench.walk.changes('events'))
+    bench.clock.now += 3600
+    called(bench, bench.clock.now - 80_000)
+    called(bench, bench.clock.now - 5000)
+    const later = await ran(bench, first.cursor)
+    expect(later.times).toHaveLength(2)
+    expect(silences).toBe(1)
+    /* After the silent one, which the server never saw: the two halves of the reading back, then all types. */
+    expect(typesOf(later.asked)).toEqual([LATE, LATE, null])
+  })
+
+  test('a cursor stored by version 0.1.0 is read, between passes and in the middle of one', async () => {
+    const bench = await start({
+      leads: [{ id: 1 }],
+      events: range(1, 3).map((id) => ({ id: `e${id}`, type: 'lead_added', entity_id: 1, created_at: T - 100 })),
+    })
+    const between = `{"v":1,"feed":"events","mode":"changes","left":null,"newest":false,"since":${T - 200},"overlap":600,
+      "width":86400,"window":null,"skew":0,"read":${T - 200},"follow":["leads"]}`
+    const next = await ran(bench, JSON.parse(between) as Cursor<'events'>)
+    expect(next.ids.size).toBe(3)
+    expect(typesOf(next.asked)[0]).toBe(LATE)
+    const within = `{"v":1,"feed":"events","mode":"changes","left":{"from":${T - 800},"to":${T}},"newest":false,
+      "since":${T - 200},"overlap":600,"width":86400,"window":{"offset":5,"seen":[],"stale":0,"tries":0,
+      "from":${T - 800},"to":${T},"at":${T - 100},"cluster":{"at":${T - 100},"isSecond":true,"page":1}},
+      "skew":0,"clock":${T},"read":${T - 200},"follow":["leads"]}`
+    expect((await ran(bench, JSON.parse(within) as Cursor<'events'>)).ids.size).toBe(3)
+  })
+})
+
+describe('a window a bulk change has made too heavy to read by id', () => {
+  /* Two thousand cards changed within an hour, three days back. */
+  const moment = (id: number) => T - 3 * 86_400 + ((id * 7919) % 3600)
+  const bulk = () => range(1, 2000).map((id) => ({ id, updated_at: moment(id) }))
+  async function walked(walk: Walk, cursor: Cursor) {
+    const ids = new Set<number>()
+    let failures = 0
+    for await (const step of walk.run([cursor])) {
+      for (const item of step.items) ids.add(Reflect.get(item, 'id') as number)
+      if (step.failure) failures += 1
+    }
+    return { ids, failures }
+  }
+  const byTime = (server: AmoServer) =>
+    server.requests.filter(({ query }) => new URLSearchParams(query).has('order[updated_at]'))
+
+  test.each([true, false])(
+    'is asked once by updated_at where its elements lie, and laid there (newest: %p)',
+    async (newest) => {
+      const { walk, server } = await start({ contacts: bulk() }, { pageSize: 50, windowItems: 200 })
+      server.trap('heavy_range', { rows: 400, byId: true, status: 504 })
+      const out = await walked(walk, walk.load('contacts', { from: T - 30 * 86_400, newest }))
+      expect(out.ids.size).toBe(2000)
+      expect(out.failures).toBe(1)
+      expect(byTime(server)).toHaveLength(1)
+    },
+  )
+
+  test('whose question by updated_at is silent too is halved, and it is not asked again', async () => {
+    const { walk, server } = await start({ contacts: bulk() }, { pageSize: 50 })
+    server.trap('heavy_range', { wider: 86_400 * 2, status: 504 })
+    const out = await walked(walk, walk.load('contacts', { from: T - 30 * 86_400 }))
+    expect(out.ids.size).toBe(2000)
+    expect(byTime(server)).toHaveLength(1)
+    expect(out.failures).toBeLessThan(8)
+  })
+
+  test('of a list that does not obey the order is halved: tasks, newest first', async () => {
+    const tasks = range(1, 600).map((id) => ({ id, updated_at: T - 86_400 + id, complete_till: T }))
+    const { walk, server } = await start({ tasks }, { pageSize: 50, windowItems: 100 })
+    server.trap('heavy_range', { rows: 200, byId: true, status: 504 })
+    const out = await walked(walk, walk.load('tasks', { from: T - 30 * 86_400 }))
+    expect(out.ids.size).toBe(600)
+    expect(byTime(server)).toHaveLength(1)
+  })
+
+  test.each([true, false])('takes nothing on the word of that question (newest: %p)', async (newest) => {
+    const { walk, server } = await through(
+      (inner) => async (url, init) => {
+        const answer = await inner.fetch(url, init)
+        if (!asked(url).has('order[updated_at]') || answer.status !== 200) return answer
+        /* The twenty it should begin with are not shown. */
+        const body = (await answer.json()) as { _embedded: { contacts: object[] } }
+        body._embedded.contacts.splice(0, 20)
+        return passed(answer, body)
+      },
+      { contacts: bulk() },
+      { pageSize: 50, windowItems: 200 },
+    )
+    server.trap('heavy_range', { rows: 400, byId: true, status: 504 })
+    const out = await walked(walk, walk.load('contacts', { from: T - 30 * 86_400, newest }))
+    expect(out.ids.size).toBe(2000)
+  })
+
+  test('of the incoming stage is not asked where its elements lie: that would read another list', async () => {
+    let isDeaf = false
+    const { walk, server } = await through(
+      (inner) => async (url, init) => {
+        if (isDeaf || !asked(url).has('filter[statuses][0][status_id]')) return inner.fetch(url, init)
+        isDeaf = true
+        return unanswered()
+      },
+      { leads: range(1, 40).map((id) => ({ id, updated_at: T - id, ...(id % 2 && { status_id: 101 }) })) },
+      { pageSize: 10 },
+    )
+    const out = await walked(walk, walk.load('leads', { from: T - 86_400 }))
+    expect(out.ids.size).toBe(40)
+    expect(isDeaf).toBeTrue()
+    expect(byTime(server)).toEqual([])
+  })
+
+  test.each([
+    ['finds nothing', () => new Response(null, { status: 204 })],
+    ['is never answered', () => unanswered()],
+  ])('whose question by updated_at %s is halved', async (_, answer) => {
+    const { walk, server } = await through(
+      (inner) => async (url, init) => (asked(url).has('order[updated_at]') ? answer() : inner.fetch(url, init)),
+      { contacts: bulk() },
+      { pageSize: 50 },
+    )
+    server.trap('heavy_range', { wider: 86_400 * 2, status: 504 })
+    expect((await walked(walk, walk.load('contacts', { from: T - 30 * 86_400 }))).ids.size).toBe(2000)
+  })
+
+  test('reads no density from an element changed since the window was asked', async () => {
+    const { walk, server } = await through(
+      (inner) => async (url, init) => {
+        const answer = await inner.fetch(url, init)
+        if (!asked(url).has('order[updated_at]') || answer.status !== 200) return answer
+        const body = (await answer.json()) as { _embedded: { contacts: { updated_at: number }[] } }
+        body._embedded.contacts[0]!.updated_at = T + 1000
+        return passed(answer, body)
+      },
+      { contacts: bulk() },
+      { pageSize: 50, windowItems: 200 },
+    )
+    server.trap('heavy_range', { rows: 400, byId: true, status: 504 })
+    const out = await walked(walk, walk.load('contacts', { from: T - 30 * 86_400 }))
+    expect(out.ids.size).toBe(2000)
+    expect(out.failures).toBe(1)
+  })
+
+  test('never asks again a question that has gone unanswered, however thin the list is', async () => {
+    const contacts = range(1, 60).map((id) => ({ id, updated_at: T - id * 40_000 }))
+    const silent: string[] = []
+    const { walk } = await through(
+      (server) => async (url, init) => {
+        const query = asked(url)
+        const span = Number(query.get('filter[updated_at][to]')) - Number(query.get('filter[updated_at][from]'))
+        if (!query.has('order[id]') || span <= 86_400 * 3) return server.fetch(url, init)
+        silent.push(url)
+        return unanswered()
+      },
+      { contacts },
+      { pageSize: 50 },
+    )
+    expect((await walked(walk, walk.load('contacts', { from: T - 30 * 86_400 }))).ids.size).toBe(60)
+    expect(new Set(silent).size).toBe(silent.length)
+  })
+
+  test('laid by that question and silent by id again is halved, not asked once more', async () => {
+    const contacts = range(1, 60).map((id) => ({ id, updated_at: T - (id - 1) * 40_000 }))
+    const orders: string[] = []
+    const { walk } = await through(
+      (server) => async (url, init) => {
+        const query = asked(url)
+        const span = Number(query.get('filter[updated_at][to]')) - Number(query.get('filter[updated_at][from]'))
+        const isSilent = query.has('order[id]') && span > 86_400 * 3
+        if (query.has('filter[updated_at][from]')) {
+          orders.push(query.has('order[id]') ? (isSilent ? 'silent' : 'id') : 'time')
+        }
+        return isSilent ? unanswered() : server.fetch(url, init)
+      },
+      { contacts },
+      { pageSize: 50 },
+    )
+    expect((await walked(walk, walk.load('contacts', { from: T - 30 * 86_400 }))).ids.size).toBe(60)
+    /* The first window, asked by time; its laid window, silent too: no second question by time for that one. */
+    expect(orders.slice(0, 4)).toEqual(['silent', 'time', 'silent', 'silent'])
+  })
+
+  test('after that question is kept from the width that failed', async () => {
+    const contacts = range(1, 600).map((id) => ({ id, updated_at: T - 86_400 - id }))
+    const { walk, server } = await through(
+      (inner) => async (url, init) => {
+        const query = asked(url)
+        const span = Number(query.get('filter[updated_at][to]')) - Number(query.get('filter[updated_at][from]'))
+        return query.has('order[id]') && span > 86_400 * 20 ? unanswered() : inner.fetch(url, init)
+      },
+      { contacts },
+      { pageSize: 50, windowItems: 200 },
+    )
+    const out = await walked(walk, walk.load('contacts', { from: T - 100 * 86_400 }))
+    expect(out.ids.size).toBe(600)
+    expect(out.failures).toBe(1)
+    expect(byTime(server)).toHaveLength(1)
+  })
+
+  test('keeps the question in the cursor, so that a stop between loses nothing', async () => {
+    const { walk, server, amo } = await start({ contacts: bulk() }, { pageSize: 50, windowItems: 200 })
+    server.trap('heavy_range', { rows: 400, byId: true, status: 504 })
+    const silent = await walk.step(walk.load('contacts', { from: T - 30 * 86_400 }))
+    expect(silent.failure?.kind).toBe('unavailable')
+    const other = createWalk(amo, { now: () => T, pageSize: 50, windowItems: 200 })
+    const stored = JSON.parse(JSON.stringify(silent.cursor)) as Cursor<'contacts'>
+    const out = await walked(other, stored)
+    expect(out.ids.size).toBe(2000)
+    expect(out.failures).toBe(0)
+    expect(new URLSearchParams(server.requests[1]!.query).get('order[updated_at]')).toBe('desc')
+  })
+})
+
+describe('a load of the events of some entities', () => {
+  test('asks amo for them alone, and keeps that in its cursor; a cursor of changes takes none', async () => {
+    const events = (['lead', 'contact', 'task'] as const).flatMap((type, kind) =>
+      range(1, 20).map((id) => ({
+        id: `${type}${id}`,
+        type: 'entity_responsible_changed',
+        entity_type: type,
+        entity_id: id,
+        created_at: T - 100 * id - kind,
+      })),
+    )
+    const { walk, amo } = await start({ events }, { pageSize: 5 })
+    const stored = await walk.step(walk.load('events', { from: T - 86_400, entity: ['lead', 'contact'] }))
+    const other = createWalk(amo, { now: () => T, pageSize: 5 })
+    const ids = await given(other, [JSON.parse(JSON.stringify(stored.cursor)) as Cursor<'events'>])
+    expect(new Set([...ids, ...stored.items.map(({ id }) => id)]).size).toBe(40)
+    expect(() => walk.load('leads', { entity: ['lead'] })).toThrow('not_of_feed')
+    expect(() => walk.changes('events', { entity: ['lead'] } as never)).toThrow('unrecognized_keys')
+    expect(() => walk.load('events', { entity: [] })).toThrow('too_small')
+  })
+})
+
+describe('a second of more events than a page', () => {
+  const crowd = () =>
+    range(1, 300).map((id) => ({
+      id: `e${String(id).padStart(4, '0')}`,
+      type: 'lead_added',
+      entity_id: 1,
+      created_at: T - 50,
+    }))
+
+  test('is asked by itself once, for the one every wider range leaves out', async () => {
+    const { walk, server } = await start({ events: crowd() })
+    const ids = await given(walk, [walk.load('events', { from: T - 100 })])
+    expect(new Set(ids).size).toBe(300)
+    const alone = server.requests.filter(({ query }) => {
+      const sent = new URLSearchParams(query)
+      return sent.get('filter[created_at][from]') === sent.get('filter[created_at][to]')
+    })
+    expect(alone.length).toBeGreaterThan(0)
+  })
+
+  test('is whole for a load of that second alone, as a late note asks for it', async () => {
+    const { walk } = await start({ events: crowd() })
+    expect(new Set(await given(walk, [walk.load('events', { from: T - 50, to: T - 50 })])).size).toBe(300)
+  })
+})
+
 /* What a run of a cursor of events gives beside the events: what it has read again, and who is gone. */
 async function followed(walk: Walk, cursor: Cursor<'events'>) {
   const read: Record<string, number[]> = {}
@@ -2467,6 +2931,7 @@ interface Copy {
   rows: Record<Kept, Map<number, Row>>
   links: Map<number, number[]>
   marks: Map<string, number>
+  events: Set<string>
 }
 const KEPT: Kept[] = ['leads', 'contacts', 'tasks', 'notes:leads']
 
@@ -2474,6 +2939,7 @@ const emptyCopy = (): Copy => ({
   rows: { leads: new Map(), contacts: new Map(), tasks: new Map(), 'notes:leads': new Map() },
   links: new Map(),
   marks: new Map(),
+  events: new Set(),
 })
 
 function rowOf(feed: Kept, item: object): Row {
@@ -2486,6 +2952,7 @@ function rowOf(feed: Kept, item: object): Row {
 }
 
 function write(copy: Copy, step: Steps<Feed>): void {
+  if (step.feed === 'events') for (const event of step.items) copy.events.add(event.id)
   if (KEPT.includes(step.feed as Kept)) {
     const feed = step.feed as Kept
     for (const item of step.items) {
@@ -2772,6 +3239,11 @@ function busy({ server, clock }: Bench, random: () => number) {
       const contact = pick([...world.contacts.values()].filter((one) => !one.is_deleted))
       if (contact) Object.assign(contact, { updated_at: clock.now, name: `${contact.name}!` })
     },
+    /* A call of an hour ago that amo adds now: its event carries the time of the call. */
+    () => {
+      const card = pick(living())
+      if (card) emit(world, 'incoming_call', { type: 'leads', id: card.id }, clock.now - 3600)
+    },
     /* An import: the list grows ahead of whoever reads it. */
     () => {
       if (random() < 0.15) for (let count = 0; count < 40; count += 1) lead()
@@ -2807,8 +3279,9 @@ const SKEWS = [0, 3600, -3600, 86_400]
 
 describe('a copy that loads and follows while the account changes', () => {
   /* The first eleven, and those that have caught a fault of the walk. While a pass runs the account changes, grows and is
-     changed in bulk; lists come short, questions go unanswered or are refused once, the account closes; half of the passes
-     are killed at any step; the machine's clock is wrong, and jumps. */
+     changed in bulk; calls arrive dated an hour back; lists come short, questions go unanswered or are refused once, a
+     range with many rows does not answer by id, the account closes; half of the passes are killed at any step; the
+     machine's clock is wrong, and jumps, and hours pass between the passes. */
   test.each([...range(1, 12), 323, 534, 1263])(
     'equals the account after the last pass (seed %d)',
     async (seed) => {
@@ -2840,6 +3313,7 @@ describe('a copy that loads and follows while the account changes', () => {
       const letGo = new Set<Kept>()
       async function pass(names: string[], isBusy: boolean) {
         const traps = isBusy ? [server.trap('short_page', { times: 1 + Math.floor(random() * 3) })] : []
+        if (isBusy && random() < 0.3) traps.push(server.trap('heavy_range', { rows: 30, byId: true, status: 504 }))
         /* Half of the busy passes are killed, at any step. */
         let left = isBusy && random() < 0.5 ? 1 + Math.floor(random() * 80) : Number.POSITIVE_INFINITY
         /* One passing 403 to a pass: two in a row are met by the question after the account too, and it is closed. */
@@ -2879,15 +3353,18 @@ describe('a copy that loads and follows while the account changes', () => {
       await pass(all(), true)
       for (let round = 0; round < 4; round += 1) {
         if (random() < 0.3) skew = SKEWS[Math.floor(random() * SKEWS.length)]!
+        if (random() < 0.5) clock.now += 3600
         await pass(following(), true)
       }
       await pass(all(), false)
-      clock.now += 5
+      /* The last pass comes when the reading of the late types is due again. */
+      clock.now += 3605
       await pass(following(), false)
       /* A refusal lets go what an event had asked: it is reconciled as docs/walk.md says. */
       for (const feed of letGo) await reconcile(walk, copy, feed)
 
       const { rows, ties } = truth(server.world)
+      expect(server.world.events.filter(({ id }) => !copy.events.has(id)).map(({ type }) => type)).toEqual([])
       for (const feed of KEPT) expect(copy.rows[feed]).toEqual(rows[feed])
       for (const id of rows.leads.keys()) expect(copy.links.get(id) ?? []).toEqual(ties.get(id)!)
     },

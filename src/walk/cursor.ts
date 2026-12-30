@@ -62,12 +62,19 @@ const windowShape = z.strictObject({
   /** The seconds it takes, both ends included. */
   from: second,
   to: second,
-  /** The second look at the window: deals for those among the incoming requests, incoming requests once more. */
+  /** A window of another question: deals for those among the incoming requests, incoming requests once more, events of
+   *  the types that come late. */
   lane: z.literal(1).optional(),
+  /** Cards and notes, after a silence by `id`: `due`, the next question asks by `updated_at` where the data lies; `done`,
+   *  it has been asked and this window is what it told. */
+  probe: z.enum(['due', 'done']).optional(),
   /** Events: all newer than this second has been read. */
   at: second.optional(),
-  /** Events: a second that does not fit a page, on which page of which of its two readings it is. */
-  cluster: z.strictObject({ at: second, isSecond: z.boolean(), page: z.int().positive() }).optional(),
+  /** Events: a second that does not fit a page, on which page of which of its two readings it is; `isAlone`: the last
+   *  question, for that second alone. */
+  cluster: z
+    .strictObject({ at: second, isSecond: z.boolean(), page: z.int().positive(), isAlone: z.literal(true).optional() })
+    .optional(),
   /** Notes of buyers: whose are still to be read, where the list of buyers stands, and whether it has ended. */
   buyers: z.strictObject({ queue: ids, list: placeShape, isEnd: z.boolean() }).optional(),
   /** How often the page has been halved: a heavy one has not answered and no narrower range is left to ask. */
@@ -119,10 +126,15 @@ const cursorShape = z.strictObject({
   /** Seconds a window takes. */
   width: z.int().positive(),
   window: windowShape.nullable(),
-  /** A width amo has not answered, and for how many windows it is not tried again. */
-  ceiling: z.strictObject({ width: z.int().positive(), windows: z.int().nonnegative() }).optional(),
+  /** A width amo has not answered, and for how many windows it is not tried again; `isDeaf`: nor was the question by
+   *  `updated_at` answered, or not in that order, so it is not asked meanwhile. */
+  ceiling: z
+    .strictObject({ width: z.int().positive(), windows: z.int().nonnegative(), isDeaf: z.literal(true).optional() })
+    .optional(),
   /** `note_type` of notes, `type` of events. */
   types: z.array(z.string()).optional(),
+  /** A load of events: of what entities they are wanted. */
+  entity: z.array(z.string()).optional(),
   /** Deals: `[pipeline_id, status_id]` of the incoming requests, asked once a pass. */
   incoming: z.array(z.tuple([z.int(), z.int()])).optional(),
   /** Changes: seconds the machine's clock is ahead of amo's, as last heard; absent until amo has been heard. */
@@ -134,6 +146,18 @@ const cursorShape = z.strictObject({
   todo: todoShape.optional(),
   /** Events: all before this second has been read; `since` stays behind it while something waits. */
   read: second.optional(),
+  /** Events, changes: the end of the last pass that read back the types that come late. */
+  lateAt: second.optional(),
+  /** Events: the pass under way asks all before `until` for the late types alone, in windows of `width` seconds; `fails`,
+   *  the silences it has met. */
+  late: z
+    .strictObject({
+      until: second,
+      width: z.int().positive(),
+      types: z.array(z.string()),
+      fails: z.int().nonnegative(),
+    })
+    .optional(),
   /** Events: the types of notes wanted when the notes of a card are read anew. */
   noteTypes: z.array(z.string()).optional(),
 })

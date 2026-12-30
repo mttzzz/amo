@@ -108,7 +108,7 @@ export interface Task {
   task_type_id: number
   text: string
   /** amo is PHP: an empty result is an empty list, not an empty object. */
-  result: { text: string } | never[]
+  result: { text: string | null } | never[]
   complete_till: number
   account_id: number
 }

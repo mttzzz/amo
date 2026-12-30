@@ -21,10 +21,10 @@ export type Task = {
   is_completed: boolean
   complete_till: number
   duration?: number | null | undefined
-  /** `null` when there is none: amo then gives an empty list. */
+  /** `null` when there is none: amo then gives an empty list. A few completed tasks have one without a text. */
   result?:
     | {
-        text: string
+        text?: string | null | undefined
       }
     | null
     | undefined

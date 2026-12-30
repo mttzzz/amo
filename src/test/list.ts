@@ -137,6 +137,9 @@ export interface ListSpec<T> {
   totals?: boolean
 }
 
+/** How many elements the list a request asks holds, all its pages together. */
+export const matched = new WeakMap<Ctx, number>()
+
 export function list<T>(ctx: Ctx, spec: ListSpec<T>): Reply {
   const { key, view, id, filters = {}, orders = {}, max = 250 } = spec
   let items = spec.items
@@ -146,6 +149,7 @@ export function list<T>(ctx: Ctx, spec: ListSpec<T>): Reply {
     if (test) items = items.filter(test)
     else for (const part of parts) ctx.ignore(part.param)
   }
+  matched.set(ctx, items.length)
 
   const sorts: { name: string; of: (item: T) => number; sign: 1 | -1 }[] = []
   const known = new Set(['page', 'limit', ...(spec.params ?? [])])

@@ -38,7 +38,7 @@ const problem = z.object({
       /* Calls nobody or nothing takes, by their `request_id`: 263 for a phone nobody has. */
       z.array(z.object({ request_id: z.coerce.string(), status: z.int() })),
       /* A refused filter of events. */
-      z.object({ key: z.string() }),
+      z.object({ key: z.string(), value: z.unknown().optional() }),
       /* PHP: a list when the missing ones stand first, an object by their places when they do not. */
       z.object({
         contacts_not_found: z.union([z.array(z.coerce.string()), z.record(z.string(), z.coerce.string())]),
@@ -105,8 +105,11 @@ const WORDS: readonly [RegExp, Fault][] = [
   /* 403: the type of the task belongs to another integration. */
   [/^Client UUID mismatch$/u, { path: 'task_type_id', code: 'not_ours' }],
   [/^Invalid filter task type$/u, { path: 'filter.task_type', code: 'no_such_option' }],
-  /* 422: an account holds 49 pipelines, whatever its page says. 400: more people than the plan allows. */
-  [/^(?:Pipeline limit reached|User limit \(\d+\) exceeded)$/u, { path: '', code: 'limit_reached' }],
+  /* 422: an account holds 49 pipelines, whatever its page says, and 100 hooks. 400: more people than the plan allows. */
+  [
+    /^(?:Pipeline limit reached|Webhooks limit is reached|User limit \(\d+\) exceeded)$/u,
+    { path: '', code: 'limit_reached' },
+  ],
   [/^Only pipelines without leads can be deleted$/u, { path: '', code: 'has_leads' }],
   [/^Not enough bonus points to be debited$/u, { path: 'redeem', code: 'not_enough' }],
 ]
@@ -128,7 +131,12 @@ function refusedOf(errors: z.infer<typeof problem>['errors']): Fault[] {
       return { path: named, code: code === 'EntityNotFound' ? 'not_found' : code }
     })
   }
-  if ('key' in errors && typeof errors.key === 'string') return [{ path: `filter.${errors.key}`, code: 'not_accepted' }]
+  if ('key' in errors && typeof errors.key === 'string') {
+    /* A type is a word of amo's, so it may be named; any other value may be a person's text and stays out. */
+    const name =
+      errors.key === 'type' && 'value' in errors && typeof errors.value === 'string' ? errors.value : undefined
+    return [{ path: `filter.${errors.key}`, code: 'not_accepted', ...(name !== undefined && { name }) }]
+  }
   if ('contacts_not_found' in errors && typeof errors.contacts_not_found === 'object' && errors.contacts_not_found)
     return Object.values(errors.contacts_not_found).map((id) => ({ path: String(id), code: 'not_found' }))
   return Object.entries(errors).map(([path, why]) => ({ path, code: reasonOf(why) }))

@@ -445,6 +445,10 @@ async function tags({ side, say, note }: World): Promise<void> {
   await found('a whole name, another case', 'filter[name]=lib%20TAG')
   await found('two names', 'filter[name][]=LIB%20tag&filter[name][]=LIB%20other')
   await found('a part', 'query=B%20ta')
+  for (const query of ['query=0', 'query=00', 'filter[name]=0']) {
+    const { status, body } = await side.ask('GET', `/api/v4/leads/tags?${query}`)
+    note(`tags by ${query}`, { status, isAll: (body?._embedded?.tags?.length ?? 0) > 1 })
+  }
 }
 
 /** The bin. */

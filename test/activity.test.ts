@@ -252,6 +252,16 @@ describe('tasks', () => {
     expect(server.requests).toEqual([])
   })
 
+  test('a completed task whose result has no text is a task like any other', async () => {
+    const { amo } = await start({
+      leads: [{ id: 1 }],
+      tasks: [{ id: 5, entity_type: 'leads', entity_id: 1, is_completed: true, result: { text: null } }],
+    })
+    const given: unknown[] = []
+    for await (const { items, rejected } of amo.tasks.pages()) given.push(...items, ...rejected)
+    expect(given).toMatchObject([{ id: 5, is_completed: true, result: { text: null } }])
+  })
+
   test('a result completes, opening again takes it away', async () => {
     const { amo } = await start()
     const { id } = await amo.tasks.create(task)

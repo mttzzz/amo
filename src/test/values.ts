@@ -249,10 +249,10 @@ function parseValues(
     }
   }
   if (errors.length > before) return undefined
-  if (field.type !== 'multitext') return parsed
-  // Phones and mails come back in the order of their kinds.
+  if (field.type !== 'multitext' && field.type !== 'multiselect') return parsed
+  // Phones and mails come back in the order of their kinds, options in that of the field's list, not as written.
   const place = new Map(field.enums?.map((one) => [one.id, one.sort]))
-  return parsed.toSorted((a, b) => place.get(a.enum_id!)! - place.get(b.enum_id!)!)
+  return parsed.toSorted((a, b) => place.get(a.enum_id!)! - place.get(b.enum_id!)! || a.enum_id! - b.enum_id!)
 }
 
 /**

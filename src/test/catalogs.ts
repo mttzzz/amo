@@ -4,21 +4,22 @@
 import { badBody, batch } from './cards.ts'
 import { ids, list, readFilters } from './list.ts'
 import {
+  type Ctx,
   fail,
+  type FieldError,
   isInt,
   isObject,
+  type ItemErrors,
   link,
   mistyped,
   NO_CONTENT,
   ok,
   problem,
   refused,
-  requestId,
-  withs,
-  type Ctx,
-  type FieldError,
-  type ItemErrors,
   type Reply,
+  requestId,
+  searchOf,
+  withs,
 } from './reply.ts'
 import { catalogName, fieldsOf, filled, isReply, newCatalog, ofType, writeValues } from './stock.ts'
 import type { Catalog, CatalogElement, CustomFieldValue, World } from './types.ts'
@@ -221,7 +222,7 @@ export function listElements(ctx: Ctx): Reply {
   if (!catalog) return problem(400, 'Error 288.')
   const asked = withs(ctx, WITH)
   let elements = [...ctx.world.catalogElements.values()].filter((one) => one.catalog_id === catalog.id)
-  const query = ctx.query.get('query')
+  const query = searchOf(ctx)
   if (query) elements = elements.filter((one) => found(one, query))
   /* Asked by their ids they come in the order asked; searched or filtered by anything the oldest first, else the newest. */
   const filters = readFilters(ctx.query)

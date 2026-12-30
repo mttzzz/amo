@@ -13,6 +13,10 @@ export interface TrapSettings {
   id?: 'string' | 'missing'
   /** `heavy_range`: how many seconds of a filter by time amo still answers for, a day by default. */
   wider?: number
+  /** `heavy_range`: told, the range is heavy when it holds more elements than this, however wide it is. */
+  rows?: number
+  /** `heavy_range`: only a list ordered by `id` does not answer; by another order amo gives its page at once. */
+  byId?: boolean
 }
 export interface Turn {
   ctx: Ctx
@@ -353,7 +357,7 @@ export declare const TRAPS: {
   heavy_range: {
     does: string
     met: string
-    answer: ({ ctx, settings }: Turn) => Reply | undefined
+    answer: ({ ctx, settings, work }: Turn) => Reply | undefined
   }
 }
 export type TrapName = keyof typeof TRAPS

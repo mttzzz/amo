@@ -75,6 +75,8 @@ const tagInput = z.union([
   z.string().min(1),
   z.strictObject({ name: z.string().min(1), color: z.enum(TAG_COLORS).optional() }),
 ])
+/* PHP takes "0" for nothing: amo would leave the filter out and give every tag. */
+const NOTHING = '0'
 const tagOptions = z.strictObject({
   query: z.string().min(1).optional(),
   name: z.string().min(1).optional(),
@@ -122,6 +124,13 @@ export function createTags(transport: Transport, entity_type: TagsOf): Tags {
   return {
     pages(options = {}) {
       const { query, name, id, limit } = checked(LIST, tagOptions, options)
+      const nothing = Object.entries({ query, name }).filter(([, text]) => text === NOTHING)
+      if (nothing.length > 0) {
+        throw new AmoError('invalid', {
+          operation: LIST,
+          faults: nothing.map(([path]) => ({ path, code: 'too_short' })),
+        })
+      }
       const asked = id && new Set(id)
       return pagesOf(transport, {
         operation: LIST,

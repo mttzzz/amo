@@ -329,6 +329,11 @@ test('tags: one name is one tag, colours belong to deals, contacts and companies
   expect((await amo.tags('companies').create('Old')).id).toBe(contact.id)
   expect(await idsOf(deals.pages({ name: 'vip' }))).toEqual([first!.id])
   expect(await idsOf(deals.pages({ query: 'i' }))).toEqual([first!.id])
+  for (const path of ['query', 'name']) {
+    expect((await refusalOf((async () => idsOf(deals.pages({ [path]: '0' })))())).faults).toEqual([
+      { path, code: 'too_short' },
+    ])
+  }
   expect(await idsOf(deals.pages({ id: [first!.id] }))).toEqual([first!.id])
 
   const refused = await refusalOf(amo.tags('contacts').createMany([{ name: 'x', color: 'DDEBB5' }, ' ']))

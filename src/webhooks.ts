@@ -104,7 +104,9 @@ const sameAddress = (one: string, other: string): boolean => one.toLowerCase() =
 
 export function createWebhooks(transport: Transport): Webhooks {
   async function all({ destination }: { destination?: string } = {}): Promise<Webhook[]> {
-    const answer = await transport.send(LIST, { query: { 'filter[destination]': destination } })
+    /* amo gives all of them at once. Its filter would put the address, often a secret, into the url of a request, which
+       a journal keeps. */
+    const answer = await transport.send(LIST)
     const found = readAll(webhookShape, LIST, answer, readList('webhooks', LIST, answer).elements)
     return destination === undefined ? found : found.filter((hook) => sameAddress(hook.destination, destination))
   }

@@ -154,10 +154,11 @@ export function listingOf<F extends Feed>(cursor: Cursor<F>, window: Window, opt
   return { ...address, query }
 }
 
-/** The events of a window, or of one second as it is written. */
+/** The events of a range of `types`, all of them without. */
 export function eventsListing<F extends Feed>(
   cursor: Cursor<F>,
   { from, to }: { from: number; to: number },
+  types: readonly string[] | undefined,
   options: WalkWith,
 ): Listing<ItemOf<F>> {
   const operation = 'GET /api/v4/events'
@@ -168,7 +169,8 @@ export function eventsListing<F extends Feed>(
     query: {
       'filter[created_at][from]': from,
       'filter[created_at][to]': to,
-      'filter[type]': cursor.types?.join(','),
+      'filter[type]': types?.join(','),
+      'filter[entity][]': cursor.entity,
       with: withQuery(options.events),
     },
   }

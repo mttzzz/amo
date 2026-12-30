@@ -58,16 +58,22 @@ export type Window = {
   /** The seconds it takes, both ends included. */
   from: number
   to: number
-  /** The second look at the window: deals for those among the incoming requests, incoming requests once more. */
+  /** A window of another question: deals for those among the incoming requests, incoming requests once more, events of
+   *  the types that come late. */
   lane?: 1 | undefined
+  /** Cards and notes, after a silence by `id`: `due`, the next question asks by `updated_at` where the data lies; `done`,
+   *  it has been asked and this window is what it told. */
+  probe?: 'due' | 'done' | undefined
   /** Events: all newer than this second has been read. */
   at?: number | undefined
-  /** Events: a second that does not fit a page, on which page of which of its two readings it is. */
+  /** Events: a second that does not fit a page, on which page of which of its two readings it is; `isAlone`: the last
+   *  question, for that second alone. */
   cluster?:
     | {
         at: number
         isSecond: boolean
         page: number
+        isAlone?: true | undefined
       }
     | undefined
   /** Notes of buyers: whose are still to be read, where the list of buyers stands, and whether it has ended. */
@@ -122,15 +128,19 @@ type CursorState = {
   /** Seconds a window takes. */
   width: number
   window: Window | null
-  /** A width amo has not answered, and for how many windows it is not tried again. */
+  /** A width amo has not answered, and for how many windows it is not tried again; `isDeaf`: nor was the question by
+   *  `updated_at` answered, or not in that order, so it is not asked meanwhile. */
   ceiling?:
     | {
         width: number
         windows: number
+        isDeaf?: true | undefined
       }
     | undefined
   /** `note_type` of notes, `type` of events. */
   types?: string[] | undefined
+  /** A load of events: of what entities they are wanted. */
+  entity?: string[] | undefined
   /** Deals: `[pipeline_id, status_id]` of the incoming requests, asked once a pass. */
   incoming?: [number, number][] | undefined
   /** Changes: seconds the machine's clock is ahead of amo's, as last heard; absent until amo has been heard. */
@@ -142,6 +152,18 @@ type CursorState = {
   todo?: Todo | undefined
   /** Events: all before this second has been read; `since` stays behind it while something waits. */
   read?: number | undefined
+  /** Events, changes: the end of the last pass that read back the types that come late. */
+  lateAt?: number | undefined
+  /** Events: the pass under way asks all before `until` for the late types alone, in windows of `width` seconds; `fails`,
+   *  the silences it has met. */
+  late?:
+    | {
+        until: number
+        width: number
+        types: string[]
+        fails: number
+      }
+    | undefined
   /** Events: the types of notes wanted when the notes of a card are read anew. */
   noteTypes?: string[] | undefined
 }

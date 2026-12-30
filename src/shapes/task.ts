@@ -17,10 +17,10 @@ export const taskShape = softObject({
   is_completed: z.boolean(),
   complete_till: seconds,
   duration: z.int().nullish(),
-  /** `null` when there is none: amo then gives an empty list. */
+  /** `null` when there is none: amo then gives an empty list. A few completed tasks have one without a text. */
   result: z.preprocess(
     (value) => (Array.isArray(value) && value.length === 0 ? null : value),
-    softObject({ text: z.string() }).nullish(),
+    softObject({ text: z.string().nullish() }).nullish(),
   ),
   created_by: z.int().nullish(),
   updated_by: z.int().nullish(),

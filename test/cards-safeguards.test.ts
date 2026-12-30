@@ -169,7 +169,7 @@ test('options are added beside those held, one younger than the memory too', asy
   await amo.leads.addValues(1, { 507: 'New' })
   expect(valuesOf(server, 'leads', 1)).toEqual(['Red', 'Green', 'New'])
   await amo.leads.addValues(1, { 507: [{ enum_id: 23 }, 'Red'] })
-  expect(valuesOf(server, 'leads', 1)).toEqual(['Red', 'Green', 'New', 'Blue'])
+  expect(valuesOf(server, 'leads', 1)).toEqual(['Red', 'Green', 'Blue', 'New'])
   expect(await amo.leads.addValues(1, { 507: ['Green', 'Blue'] })).toBeNull()
 })
 

@@ -1,6 +1,7 @@
 // The ways amo misbehaves, each one entry: what it does, when it is met, and how the server does it.
 
 import { driveFault } from './drive.ts'
+import { matched } from './list.ts'
 import { htmlPage, isObject, numbered, problem, requestId, type Ctx, type Reply } from './reply.ts'
 
 export interface TrapSettings {
@@ -16,6 +17,10 @@ export interface TrapSettings {
   id?: 'string' | 'missing'
   /** `heavy_range`: how many seconds of a filter by time amo still answers for, a day by default. */
   wider?: number
+  /** `heavy_range`: told, the range is heavy when it holds more elements than this, however wide it is. */
+  rows?: number
+  /** `heavy_range`: only a list ordered by `id` does not answer; by another order amo gives its page at once. */
+  byId?: boolean
 }
 
 export interface Turn {
@@ -330,16 +335,20 @@ export const TRAPS = {
     },
   },
   heavy_range: {
-    does: 'Never answers a list filtered by a range of `updated_at` or `created_at` wider than `wider` seconds; with `status` (504) it answers that instead.',
-    met: 'A month of a busy account hangs, or gives 504 after 20 s, while half of it answers at once.',
-    answer: ({ ctx, settings }) => {
+    does: 'Never answers a list filtered by a range of `updated_at` or `created_at` wider than `wider` seconds, or, told `rows`, holding more elements than that; only ordered by `id`, told `byId`; with `status` (504) it answers that instead.',
+    met: 'A month of a busy account hangs, or gives 504 after 20 s, while half of it answers at once. Where a bulk change lies, a page by `id` hangs and the same page by `updated_at` takes 0.3 s.',
+    answer: ({ ctx, settings, work }) => {
       const span = (name: string) => {
         const from = ctx.query.get(`filter[${name}][from]`)
         return from === null
           ? 0
           : Number(ctx.query.get(`filter[${name}][to]`) ?? Number.POSITIVE_INFINITY) - Number(from)
       }
-      if (Math.max(span('updated_at'), span('created_at')) <= (settings.wider ?? 86_400)) return undefined
+      const widest = Math.max(span('updated_at'), span('created_at'))
+      if (settings.byId && !ctx.query.has('order[id]')) return undefined
+      if (settings.rows === undefined ? widest <= (settings.wider ?? 86_400) : widest === 0) return undefined
+      /* How much the range holds is known once the answer is made. */
+      if (settings.rows !== undefined && (work(), (matched.get(ctx) ?? 0) <= settings.rows)) return undefined
       return settings.status === undefined ? { status: 0, drop: 'hang' } : htmlPage(settings.status)
     },
   },

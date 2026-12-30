@@ -21,22 +21,26 @@ const walk = createWalk(amo, { with: { leads: ['contacts'] } })
 - A cursor is plain JSON with a version. One written by a version of the library with another cursor fails as `invalid` at `cursor.v` (`cursors.1.v`: the second of those given to `run`): begin anew, a pass of changes from where it stood, `walk.changes(feed, { since: old.since })`. `since` never passes what is still to be asked.
 - The walk asks with `priority: 'low'` of the [budget](client.md), so whoever waits for an answer goes first, and tries a question **once**: what has not answered is asked smaller next.
 - Passes of changes go by **amo's clock** (the `Date` of its answers), and the first pass of a cursor reads a day more, once (in a large account a few hundred requests): a machine whose clock is wrong or jumps loses nothing. A `fetch` of your own has to pass `Date` on, or the run ends as `invalid` at `date`.
+- **Some events come late**, those of letters and calls above all: amo dates them by the letter or the call and adds them later. Once an hour a pass of `events` reads these types a day back besides its own overlap, [below](#events-that-come-late).
 - **One `run` to a cursor at a time.** Two would read each other's pages.
 
-| Where amo cannot be made sure                                                                                                                                                                                   | How far                                                                                                                                                                                    |
-| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Events of one second that do not fit 250.** amo has no order inside a second: its pages overlap and may leave one out.                                                                                        | The second is read twice, in pages of two sizes. In a second of 134 events pages of 50 and more lost none, pages of 10 lost 7. A second of up to 250 events is read once more in one page. |
-| **Incoming requests of one second** on the seam of two pages (they are ordered by their time alone).                                                                                                            | A list of several pages is read twice, in two page sizes; every tick reads it again.                                                                                                       |
-| **A time of the writer's own.** A contact created, a note created or changed, a task changed with an `updated_at` of the writer keeps it, and the events of its creation carry it. A deal cannot: amo sets its. | A past one lands behind every pass of changes, and a reconciliation finds it; one ahead of amo's clock is found only when that moment comes. Do not write `updated_at` yourself.           |
-| **Mail that amo adds** with a time long past (not seen by ourselves).                                                                                                                                           | A reconciliation finds it.                                                                                                                                                                 |
-| **A note that is not a common one, deleted alone**: amo tells the deletion of common notes only.                                                                                                                | A reconciliation finds it. One deleted with its card goes with the card.                                                                                                                   |
-| **A page cut to half or less, without `next`, with more behind it.** amo has been seen one short of 250.                                                                                                        | Taken for the last page. A reconciliation finds what was behind.                                                                                                                           |
-| **A clock more than a day ahead** when a cursor of changes was made, and put right before its first pass.                                                                                                       | Not seen: make cursors with a clock that is about right.                                                                                                                                   |
+Numbers marked **told** were told to us of an account of 3M notes and 7M events; we have not measured them.
+
+| Where amo cannot be made sure                                                                                                                                                                                   | How far                                                                                                                                                                                                               |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Events of one second that do not fit 250.** amo has no order inside a second: its pages overlap and may leave one out.                                                                                        | The second is read twice, in pages of two sizes, and asked by itself once: told, of a second of a thousand events the wider ranges all left one out that this gives. A second of up to 250 is whole on a page (told). |
+| **Incoming requests of one second** on the seam of two pages (they are ordered by their time alone).                                                                                                            | A list of several pages is read twice, in two page sizes; every tick reads it again.                                                                                                                                  |
+| **A time of the writer's own.** A contact created, a note created or changed, a task changed with an `updated_at` of the writer keeps it, and the events of its creation carry it. A deal cannot: amo sets its. | A past one lands behind every pass of changes, and a reconciliation finds it; one ahead of amo's clock is found only when that moment comes. Do not write `updated_at` yourself.                                      |
+| **An event that comes more than a day late** (told: of 640 letters one took 18 days).                                                                                                                           | Not read. The note of the letter or call names its second: ask it, [below](#events-that-come-late).                                                                                                                   |
+| **A note that is not a common one, deleted alone**: amo tells the deletion of common notes only.                                                                                                                | A reconciliation finds it. One deleted with its card goes with the card.                                                                                                                                              |
+| **A page cut to half or less, without `next`, with more behind it.** amo has been seen one short of 250 (none in 646 pages of cards, told).                                                                     | Taken for the last page. A reconciliation finds what was behind.                                                                                                                                                      |
+| **A clock more than a day ahead** when a cursor of changes was made, and put right before its first pass.                                                                                                       | Not seen: make cursors with a clock that is about right.                                                                                                                                                              |
 
 ## Two kinds of cursor
 
 ```ts
 walk.load('leads') // what there is, the newest first: { newest: false } from the beginning, { from, to } a part
+walk.load('events', { types: ['lead_status_changed'], entity: ['lead'] }) // of events: some types, of some entities
 walk.changes('leads') // what has changed since now, pass after pass; { since, overlap: 600 }
 walk.changes('events') // what has happened; { follow } says which copies it keeps right, see below
 ```
@@ -45,11 +49,13 @@ walk.changes('events') // what has happened; { follow } says which copies it kee
 | -------------------------------------------------- | ---------------------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------- |
 | `leads`, `contacts`, `companies`, `tasks`          | cards, tasks                             | windows of time, by id inside one         | what has changed. Deals: a window, the incoming stages, the deals in them: 3 requests       |
 | `notes:leads`, `notes:contacts`, `notes:companies` | notes                                    | the same; `types` narrows                 | what has changed                                                                            |
-| `events`                                           | events, newest first                     | windows of a day and wider; `types`       | what has happened, and after it what no list tells                                          |
+| `events`                                           | events, newest first                     | windows of a day and wider; `types`       | what has happened (once an hour the late types a day back), then what no list tells         |
 | `customers`, `elements:<catalog>`, `unsorted`      | buyers, list elements, incoming requests | the whole list: no `from`, `to`, `newest` | the whole list: amo filters none of them by time                                            |
 | `notes:customers`                                  | notes of buyers                          | buyer by buyer                            | a request for every buyer: run it rarely (the common list never answers in a large account) |
 
-A window of time grows and shrinks by what it holds (`windowItems`, 2000). A range amo does not answer (30 s of silence, or 504 after 20 s) is halved, again if need be, and the width that failed is not tried again for sixteen windows. Where time cannot be halved (one second, a list without time) the page is, down to 25. A bulk change inside one window is read page by page: a deep page costs amo time, not a request more.
+A window of time grows and shrinks by what it holds (`windowItems`, 2000). A bulk change inside one window is read page by page: a deep page costs amo time, not a request more.
+
+Where a bulk change lies, amo may not answer a page ordered by `id` at all while the same range by `updated_at` takes a third of a second (told: one hour of 396,000 notes, 504 after 40 s against 0.26 s). So the first time a window of cards, tasks or notes goes unanswered (30 s of silence, or 504 after 20 s), its first page is asked by `updated_at`: 250 elements tell how close they lie, and a window of the right width is laid there and read by `id`. Nothing is skipped on that page's word. Only when this question goes unanswered too, or the list does not obey the order (tasks do not, newest first), is the range halved, again if need be, and the width that failed is not tried again for sixteen windows. Where time cannot be halved (one second, a list without time) the page is, down to 25.
 
 `with` adds what amo leaves out (`{ leads: ['contacts', 'loss_reason'] }`, `{ events: ['note'] }`): it costs bytes, not requests. A list of deals leaves out those among the incoming requests; the walk reads them by their stages.
 
@@ -122,10 +128,37 @@ ON CONFLICT (id) DO UPDATE SET gone_at = excluded.gone_at WHERE held.updated_at 
 ```
 
 - A task or a note is written the same way, and skipped, unless `isFollowUp`, when its card bears a mark.
+- An event is not quite immutable, and a later reading may be poorer. After a merge old chat events name the survivor, and of a deleted card `with=note` gives the note by its `id` alone (both told). Keep the text in a column of its own:
+
+```sql
+-- write(), an event: $4 is the text of its note as `with=note` gave it, NULL when it gave none
+INSERT INTO events AS held (id, created_at, body, note_text) VALUES ($1, $2, $3, $4)
+ON CONFLICT (id) DO UPDATE SET body = excluded.body, note_text = COALESCE(excluded.note_text, held.note_text);
+```
+
 - When a card is marked, **erase what hangs on it, without marks**: its tasks, its notes, its ties to other cards. amo names them not all (no untying is told for a deleted contact), and a task may have been moved to another card meanwhile.
 - `customers` are told gone by events. **`elements:<catalog>` and `unsorted` never are**: stamp the rows every step of such a feed gives, and after a `done` without `failure` drop those not stamped since the `done` before.
 
 `run` asks several cursors at once (`parallel`, 3 by default), one question each in turn, so no feed waits for another to end. The cursors may be ranges of one feed (`walk.load('leads', { from, to })`): a way to load a large feed faster.
+
+## Events that come late
+
+The event of a letter or a call carries the time of that letter or call, though amo adds it later (told): three letters of four are not there at the next five minute tick, one call of four, 2 % of letters come after 2 hours and one took 18 days. Messages of chats, direct messages and `lead_added` are late now and then; all other types together by seconds, which the overlap of ten minutes covers.
+
+So once an hour (amo's clock; the cursor keeps the time) a pass of `events` begins further back: before its own range it reads these types alone, `incoming_mail`, `outgoing_mail`, `incoming_call`, `outgoing_call`, `entity_direct_message`, `lead_added`, `incoming_chat_message`, `outgoing_chat_message`, over the day before. It is a part of the pass like any other: stored in the cursor, stopped anywhere, `done` after it. A cursor with `types` of its own reads back only those of them it has. `overlap` does not shorten it. A type the account does not know would refuse the whole question; amo names it and the walk asks without it (both technical accounts know all eight). A reading back that is refused otherwise is let go until the next hour; one not answered is asked narrower and let go after three silences. The step says so in `failure`, and the pass goes on.
+
+What comes later than a day the walk does not read. The note does tell it: the `updated_at` of the note of a letter or a call is the moment amo added it. For a note of yours seen **for the first time** (a bulk change moves `updated_at` of every note), ask the second of its event:
+
+```ts
+/* A note of a letter or a call that was added more than a day after what it tells: its event is behind every reading. */
+async function lateEvent(note: { note_type: string; created_at: number; updated_at: number }) {
+  const isOfLetter = ['amomail_message', 'call_in', 'call_out'].includes(note.note_type)
+  if (!isOfLetter || note.updated_at - note.created_at <= 86_400) return
+  for await (const step of walk.run([walk.load('events', { from: note.created_at, to: note.created_at })])) {
+    await write(db, 'events', step.items)
+  }
+}
+```
 
 ## What a list never tells
 
@@ -138,13 +171,15 @@ The cursor of changes of `events` notes what its events ask, and the questions w
 | A card is restored                                 | reads it and **all its tasks and notes** anew: they come back with no event of their own                                                       |
 | Duplicates are merged                              | asks the cards taken in (`gone`), reads the survivor and all its tasks and notes anew: amo copies the notes to it under new ids with old times |
 | Cards are tied or untied, a product with a deal    | reads both ends anew: a project that keeps ties asks them by `with`                                                                            |
-| Tasks or cards are given to another person at once | reads them anew: their `updated_at` can stay as it was (reported of a bulk change; not seen by ourselves)                                      |
+| Tasks or cards are given to another person at once | reads them anew: tasks keep their `updated_at` (told: 0 of 219,658 moved, all 59,002 cards did, and their 694,000 notes)                       |
 
 A question amo does not answer is **cut in halves** and asked again after the next events, down to one id (or to a small page of one card's notes), which is **let go** after three failures; one amo refuses (no right, no module, not found) is let go at once. What is let go is in the step's `letGo`: `{ feed, ids }`, and `card` where the ids are cards whose tasks or notes were not read. Ask those by `byIds` or through the client, or reconcile.
 
 `types` on the events cursor must hold all of `FOLLOW_UP_TYPES` (or `follow: false`), else it is refused: events of other types only would follow nothing. `noteTypes` are the types of notes you keep, for the notes of a card read anew.
 
-For whatever has slipped through, a **reconciliation**: walk a new `load`, then ask for those you hold that it has not given, **and those you hold marked that it has**.
+**A person's cards handed over to another tell no event at all** (told: 21,300 cards and 327,000 notes got a new `updated_at`, so their lists show them; 559 completed tasks changed hands with neither an event nor a new time). Nothing but a reading of the tasks anew finds these.
+
+For whatever has slipped through, a **reconciliation**: walk a new `load` and write every item of it (a task may differ with the same `updated_at`: compare contents, not ids alone), then ask for those you hold that it has not given, **and those you hold marked that it has**.
 
 ```ts
 for await (const { items, missing } of walk.byIds('leads', suspects)) {
@@ -163,15 +198,15 @@ Deals among the incoming requests are in the `leads` feed; the requests themselv
 
 ## Stops
 
-| What happens                                                               | What the walk does                                                                                                                                                           |
-| -------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `signal`                                                                   | `run` rejects with its reason; what was stored is where to go on                                                                                                             |
-| `limited` (`retryAfterMs`), `blocked`, `not_paid`, `unauthorized`, `moved` | the run ends after what was under way has been given                                                                                                                         |
-| A question that does not answer                                            | a step with `failure`, the next one asks less. The feed is left for this run after eight in a row, or when nothing smaller is left and it has failed thrice                  |
-| A list that ignores `page`, `order` or a filter; a page nobody can read    | the feed is left with `unavailable` at `_embedded.…`: `same_page`, `order_ignored`, `filter_ignored`, `unreadable`; the next run begins that window anew. Never a loop       |
-| A module the account has not (`switched_off`), a right the key has not     | that feed is left with its `failure`, the others go on; a question asked after an event is let go                                                                            |
-| An element nobody can read                                                 | `rejected` with the element, the walk goes on                                                                                                                                |
-| An option that would be taken in silence                                   | refused: `pageSize` 5 to 250, `windowItems` and `parallel` 1 or more, `from` not after `to`, seconds and not milliseconds, no `from` or `to` where amo cannot filter by time |
+| What happens                                                               | What the walk does                                                                                                                                                                                                         |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `signal`                                                                   | `run` rejects with its reason; what was stored is where to go on                                                                                                                                                           |
+| `limited` (`retryAfterMs`), `blocked`, `not_paid`, `unauthorized`, `moved` | the run ends after what was under way has been given                                                                                                                                                                       |
+| A question that does not answer                                            | a step with `failure`, the next one asks less (a window of cards or notes first asks where its elements lie). The feed is left for this run after eight in a row, or when nothing smaller is left and it has failed thrice |
+| A list that ignores `page`, `order` or a filter; a page nobody can read    | the feed is left with `unavailable` at `_embedded.…`: `same_page`, `order_ignored`, `filter_ignored`, `unreadable`; the next run begins that window anew. Never a loop                                                     |
+| A module the account has not (`switched_off`), a right the key has not     | that feed is left with its `failure`, the others go on; a question asked after an event is let go                                                                                                                          |
+| An element nobody can read                                                 | `rejected` with the element, the walk goes on                                                                                                                                                                              |
+| An option that would be taken in silence                                   | refused: `pageSize` 5 to 250, `windowItems` and `parallel` 1 or more, `from` not after `to`, seconds and not milliseconds, no `from` or `to` where amo cannot filter by time                                               |
 
 `walk.step(cursor)` does one request for a project that wants its own loop: what fails of the feed is in the step's `failure`, what closes the account is thrown.
 
@@ -193,11 +228,11 @@ Requests, measured on the test server with 30,000 of each: per thousand items de
 
 amo's answer time is what really bounds it: a page of 250 deals with links takes 1 to 2 s in a large account, a page of notes up to 17 s. Loading by several ranges of a feed at once, and the history of events in the background, is the way through.
 
-A quiet tick of the nine feeds `leads, contacts, companies, tasks, notes ×3, events, unsorted` is 11 requests (deals 3), some 3,200 a day at every five minutes. A tick with 200 deals changed, 30 deleted, 20 tied and 10 tasks reassigned was 23 in all. A bulk change within minutes is read in 1.1 to 1.2 times the least number of pages (60,000 deals in 50 minutes: 273 requests against 240; 100,000 notes in 20: 451 against 400).
+A quiet tick of the nine feeds `leads, contacts, companies, tasks, notes ×3, events, unsorted` is 11 requests (deals 3), and once an hour one more for the late events: some 3,200 a day at every five minutes. Where messages are many, that reading back takes a page for every 250 of a day (told: 137 late events a day, one page of 0.3 to 0.6 s). A tick with 200 deals changed, 30 deleted, 20 tied and 10 tasks reassigned was 23 in all. A bulk change within minutes is read in 1.1 to 1.2 times the least number of pages (60,000 deals in 50 minutes: 273 requests against 240; 100,000 notes in 20: 451 against 400). It moves the notes of its cards too, and those are the bill (told: 2,800 pages of notes against 240 of cards).
 
 ## The quick way, measured
 
-- **v4, ordered by id.** A page of 250 notes took 0.2 s ordered by `id` and 0.8 s ordered by `updated_at`: every window is read by id.
+- **v4, ordered by id.** A page of 250 notes took 0.2 s ordered by `id` and 0.8 s ordered by `updated_at`; in ordinary windows of a large account both cost the same (told). Every window is read by id, and by `updated_at` only where `id` does not answer.
 - **`with`** costs bytes, not requests: a page of deals with contacts and reasons 0.38 s against 0.34 s without.
 - **The old `/api/v2` lists** (500 a page, `If-Modified-Since`) are no quicker for deals, contacts and tasks, much quicker for notes (500 in 0.4 s). They give other shapes, no upper end of a range, no deleted and no incoming: the walk does not use them. `createPrivate(amo).old.pages('notes', { type: 'leads', modifiedSince })` is there for whoever can live with that ([private.md](private.md)).
 

@@ -5,9 +5,12 @@ import { customFields } from './card-pages.ts'
 import { badBody, batch } from './cards.ts'
 import { ids, list, range, readFilters, type Filter } from './list.ts'
 import {
+  type Ctx,
   fail,
+  type FieldError,
   isInt,
   isObject,
+  type ItemErrors,
   link,
   mistyped,
   NO_CONTENT,
@@ -15,12 +18,10 @@ import {
   overlong,
   problem,
   refused,
-  requestId,
-  withs,
-  type Ctx,
-  type FieldError,
-  type ItemErrors,
   type Reply,
+  requestId,
+  searchOf,
+  withs,
 } from './reply.ts'
 import {
   addDefaultStatuses,
@@ -161,7 +162,7 @@ export function listCustomers(ctx: Ctx): Reply {
   if (!isOn(ctx.world)) return off()
   const asked = withs(ctx, WITH)
   let items = [...ctx.world.customers.values()]
-  const query = ctx.query.get('query')
+  const query = searchOf(ctx)
   if (query) items = items.filter((customer) => found(customer, query))
   const fields = ctx.world.otherFields.get('customers') ?? []
   return list(ctx, {

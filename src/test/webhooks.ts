@@ -30,6 +30,7 @@ const view = (ctx: Ctx, hook: Webhook, settings: unknown) => ({
   settings,
 })
 
+const MOST = 100
 const sameAddress = (one: string) => (hook: Webhook) => hook.destination.toLowerCase() === one.toLowerCase()
 
 /** No pages; the filter takes the exact address, the case of letters apart. */
@@ -84,6 +85,7 @@ export function subscribe(ctx: Ctx): Reply {
 
   const wanted = [...new Set(settings as string[])]
   const known = [...ctx.world.webhooks.values()].find(sameAddress(address))
+  if (!known && ctx.world.webhooks.size >= MOST) return problem(422, 'Webhooks limit is reached')
   const hook: Webhook = known ?? {
     id: nextId(ctx.world, ctx.world.webhooks),
     destination: address,

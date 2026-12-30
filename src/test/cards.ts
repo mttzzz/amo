@@ -4,22 +4,23 @@ import { customFields } from './card-pages.ts'
 import { watchCard } from './changes.ts'
 import { ids, list, matches, moment, range, readFilters, statuses, strings, type Filter } from './list.ts'
 import {
+  type Ctx,
   fail,
+  type FieldError,
   isInt,
   isObject,
+  type ItemErrors,
+  type Kind,
   link,
   mistyped,
   NO_CONTENT,
   ok,
   problem,
   refused,
-  requestId,
-  withs,
-  type Ctx,
-  type FieldError,
-  type ItemErrors,
-  type Kind,
   type Reply,
+  requestId,
+  searchOf,
+  withs,
 } from './reply.ts'
 import { fieldsOf } from './stock.ts'
 import type { Card, Contact, EntityType, Lead, Tag, World } from './types.ts'
@@ -202,7 +203,7 @@ export function listCards(ctx: Ctx): Reply {
   const filters = ctx.noFilters ? undefined : readFilters(ctx.query)
   if (type === 'leads' && !deleted && !filters?.has('id') && !filters?.has('statuses'))
     items = items.filter((card) => !isIncoming(ctx.world, card as Lead))
-  const query = ctx.query.get('query')
+  const query = searchOf(ctx)
   // Two or three characters find nothing.
   if (query) items = Array.from(query).length < 3 ? [] : items.filter((card) => matches(card, query))
   return list(ctx, {

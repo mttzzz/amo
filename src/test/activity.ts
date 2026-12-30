@@ -576,6 +576,10 @@ export function listTasks(asked: Ctx): Reply {
       complete_till: (task) => task.complete_till,
       created_at: (task) => task.created_at,
     },
+    /* Asked by `updated_at`, either way, they come by it upwards. */
+    natural: ctx.query.has('order[updated_at]')
+      ? (a: Task, b: Task) => a.updated_at - b.updated_at || a.id - b.id
+      : undefined,
   })
 }
 
@@ -1113,6 +1117,24 @@ function holds(items: unknown[], parts: FilterPart[]): boolean {
   return items.some((item) => wanted.has(Number(inner(item, own, key))))
 }
 
+/* Of a second with more events than a page, amo gives one by the range of that second alone: every wider range has left
+   it out. */
+function aloneIn(events: readonly AmoEvent[]): Set<string> {
+  const seconds = new Map<number, AmoEvent[]>()
+  for (const event of events) {
+    const second = seconds.get(event.created_at)
+    if (second) second.push(event)
+    else seconds.set(event.created_at, [event])
+  }
+  const alone = new Set<string>()
+  for (const second of seconds.values()) {
+    if (second.length <= 250) continue
+    const rank = (event: AmoEvent) => moment(0, `alone ${event.id}`)
+    alone.add(second.reduce((low, event) => (rank(event) < rank(low) ? event : low)).id)
+  }
+  return alone
+}
+
 const eventFilters = (ctx: Ctx): Record<string, Filter<AmoEvent>> => {
   const byEntity = strings<AmoEvent>((event) => event.entity_type)
   return {
@@ -1157,7 +1179,9 @@ const eventFilters = (ctx: Ctx): Record<string, Filter<AmoEvent>> => {
       // amo keeps fractions of a second and compares them; some events sit on the second itself, the others after it.
       const at = ({ created_at, id }: AmoEvent) =>
         Math.round(moment(0, id) * 1000) % 6 === 0 ? created_at : moment(created_at, id)
-      return (event) => at(event) >= from && at(event) <= to
+      const alone = aloneIn(ctx.world.events)
+      return (event) =>
+        alone.has(event.id) ? from === to && event.created_at === from : at(event) >= from && at(event) <= to
     },
     value_before: (parts) => (ctx.noFilters ? undefined : (event) => holds(event.value_before, parts)),
     value_after: (parts) => (ctx.noFilters ? undefined : (event) => holds(event.value_after, parts)),

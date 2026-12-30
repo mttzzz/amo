@@ -159,6 +159,7 @@ async function talk(side: Side, tell: Tell): Promise<void> {
     ['multiselect', [{ value: 'Green' }]],
     ['multiselect', [{ value: 'Red' }, { value: 'Blue' }]],
     ['multiselect', null],
+    ['multiselect', [{ value: '12' }, { value: 'Green' }, { value: 'Red' }]],
   ]
   for (const [index, [type, values]] of VALUES.entries()) {
     const what = `${index}. ${type} = ${JSON.stringify(values)
@@ -196,7 +197,7 @@ async function talk(side: Side, tell: Tell): Promise<void> {
     tell(`${what}, then`, { status: 200, type: '', body: (await ask('GET', card)).body.custom_fields_values })
   }
   await say('a contact that is not', 'PATCH', '/api/v4/contacts/1', { name: 'x' })
-  for (const query of ['375290000001', '290000001', '80290000001', 'Contact', '12']) {
+  for (const query of ['375290000001', '290000001', '80290000001', 'Contact', '12', '0', '00']) {
     await say(`search ${query}`, 'GET', `/api/v4/contacts?query=${query}`)
   }
   await say('link', 'POST', `${path}/link`, [{ to_entity_id: contact, to_entity_type: 'contacts' }])

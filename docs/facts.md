@@ -1,6 +1,6 @@
 # What amo really does
 
-What the reference does not say, or says otherwise. Every line was seen on a live account; the month says when. Unless marked, December 2026, a technical account of amoCRM, API v4. A line here has its case in the test server (`src/test`).
+What the reference does not say, or says otherwise. Every line was seen on a live account; the month says when. Unless marked, December 2026, a technical account of amoCRM, API v4. A line here has its case in the test server (`src/test`). **Told** marks what was not measured by ourselves but told to us, of an account of 3M notes and 7M events (December 2026).
 
 ## Reading
 
@@ -11,9 +11,10 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - `filter[id]=1`, `filter[id][]=1` and `filter[id][0]=1` mean the same for deals; so do `filter[uid]` and `filter[uid][]` for incoming requests.
 - `limit` above 250 and `limit=0` are no error.
 - **Borders of a time filter differ.** Deals keep fractions of a second: a deal changed in second T is found by `[T, T+1]` and not by `[T, T]` or `[T-1, T]`. Notes and tasks compare strictly: only `[T-1, T+1]` finds it. Events are as deals, but not steadily (see Events).
-- **`order[id]` is obeyed** by the lists of deals, contacts, companies, tasks and notes, beside a filter by time and with `filter[statuses]` too. A page of notes ordered by `updated_at` takes four times as long as by `id` (0.8 s against 0.2 s).
+- **`order[id]` is obeyed** by the lists of deals, contacts, companies, tasks and notes, beside a filter by time and with `filter[statuses]` too. A page of notes ordered by `updated_at` takes four times as long as by `id` (0.8 s against 0.2 s). **`order[updated_at]` is obeyed** by the lists of deals, contacts, companies and notes, both ways; tasks do not obey `desc`: asked `order[updated_at]=desc` with a filter by it, they come by it upwards all the same.
 - **A deleted deal, contact or company takes its tasks and notes with it**: they leave the lists, 204 by their ids too. Each task is told by `task_deleted`; of the notes **only the common ones** are told (`common_note_deleted`, the note in `value_after`), not a call's or a service message's. A restore brings them back with no event of their own, only `{type}_restored`: the card, its open tasks and its notes as changed at that moment, **a completed task with its old `updated_at`**.
 - `query` finds a phone by its digits in any spelling and by its end (`290000001`), but not with another prefix (`80290000001` does not find `+375290000001`); seven digits find one kept with an extension, two numbers in one value, or eight digits alone. One or two characters find nothing, letters and digits alike, three do.
+- **`query=0` is no search: every element comes**, of deals, contacts, companies, elements of a list and tags alike; so does `filter[name]=0` of tags. PHP takes "0" for nothing. A blank does the same, but for tags, where it is searched for. The library refuses such words (`too_short`).
 - A contact or a company is found by its phone at once: by the very first question after it was made, changed or came with a form (24 of 24, some 0.2 s, a small account). In a large account a delay has been told of, not seen by ourselves.
 - **A list of deals leaves out those among the incoming requests**, also with `query`, `filter[pipeline_id]` and `filter[responsible_user_id][]=0`. They come only when asked for by `filter[id]` or by `filter[statuses]` with the incoming stage. Contacts and companies of incoming requests are in their lists, and `with=leads` of a contact names the incoming deal.
 - A deal in the incoming stage has `responsible_user_id: 0`, `group_id: -1`; its contact has `is_unsorted: true`.
@@ -52,7 +53,7 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - **Characters beyond U+FFFF (emoji like 😀; ✅ and € are not among them) are not kept.** Tags, texts, notes, tasks and names of contacts lose the character. **The name of a deal, `first_name`, `last_name`, phones and tracking fields (`UTM_…`) lose everything after it as well.** Nothing left of the name of a deal makes it «Сделка #…».
 - The text of an ordinary note and of a key action comes back with `&amp;`, `&lt;`, `&gt;`, `&quot;`; those of the other types of notes do not, neither do a field and a name.
 - An option goes by its exact text or by `enum_id`; another case of letters is another text.
-- **A PATCH of phones, mails or several options replaces them all.** A phone may be any text; without `enum_code` it is `WORK`.
+- **A PATCH of phones, mails or several options replaces them all.** A phone may be any text; without `enum_code` it is `WORK`. **Several options come back in the order of the field's own list** (`sort`, then `id`), whatever order they were written in, and move when the list is sorted anew: a comparison by place sees changes where there are none.
 - `_embedded.tags` in a PATCH replaces all tags, `tags_to_add` and `tags_to_delete` do what they say. A tag with commas is one tag. Creation takes `tags_to_add` too.
 - An address by parts (`smart_address`): each value needs its `enum_code`, and a write replaces all parts.
 - PATCH of a deal that does not exist: 400 `{ errors: { "1": "Lead not found" } }`, not 404; of a company the same with «Contact not found», of a task «Error 282.». A new note for such a deal: 400 «Error 226», a task for it: 400 «Код ошибки 237».
@@ -173,7 +174,8 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 
 - One per address: **the case of letters does not count, a slash at the end makes another**. A repeated POST replaces the events and keeps `sort` unless given. The answer to a POST writes `settings` as `{ "add_lead": 1 }`, the list as a list, sorted.
 - `disabled` cannot be sent. `localhost` and `127.0.0.1` are refused. The events are 36 and `add_catalog_{id}`, `update_catalog_{id}`, `delete_catalog_{id}`. `limit` and `page` are ignored; an empty list is 200, not 204. Removing a missing one is 404 «Webhook not found».
-- Not seen by ourselves: amo switches a silent address off (over 100 bad answers in two hours, says the reference), and a repeated POST need not switch it on again: delete, then make anew. 100 at most.
+- Not seen by ourselves: amo switches a silent address off (over 100 bad answers in two hours, says the reference), and a repeated POST need not switch it on again: delete, then make anew.
+- An account holds 100, the next is 422 «Webhooks limit is reached». The list gives all of them at once, so nobody has to put an address, which often holds a secret, into `filter[destination]` and so into the url.
 
 ## Notes
 
@@ -182,11 +184,12 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - `attachment` demands `file_uuid`, `version_uuid` (the reference calls it optional) and `file_name`, checks neither of the first two, and ties the file to the card. `key_action_completed` takes `name` and gives back `text`; `call_responsible` is never given back.
 - A note asked by the address of another kind of card is 204.
 - **A change replaces `params` whole** and may change the type. amo demands the card of the note and does not look at it: the answer repeats what it was told, the note stays. The author and the moment of creation stay. A missing note: 400 «Код ошибки 225».
-- **Only a `common` note is pinned**: `pin` of another, or of a missing one, is 404. `with=is_pinned` tells.
+- **Only a `common` note is pinned**: `pin` of another, or of a missing one, is 404. `with=is_pinned` tells. **Neither a pin nor its removal moves the note's `updated_at` or the card's, and no event tells of it**: who follows an account by its changes never sees a pin come or go.
 - `filter[entity_id]` takes the place of the card of the path. One type amo does not know in `filter[note_type]` and it filters by none. A `to` without a `from` is ignored, `from=0` finds nothing. Of two orders amo takes the first.
 - **New notes for several cards, one of which is not there: the others are written**, and the answer is 400 «Error 226» naming the places that were not (`errors`: a list when they stand first, else an object by place), with no id of the written ones. A wrong value writes none.
 - A text keeps `U+0000`: a database may refuse it. The text of an ordinary note comes back trimmed.
-- In events (`with=note`) the texts of ordinary notes and of task results come with entities; those of service messages, sms and places do not, nor do task texts. A task and its result read by the task itself come as written.
+- In events (`with=note`) the texts of ordinary notes and of task results come with entities; those of service messages, sms and places do not, nor do task texts. A task and its result read by the task itself come as written. **Of a deleted card `with=note` gives the note by its `id` alone**, the text gone, in every page size (told: 22 of 341 notes): a later reading is poorer than an earlier one. A page of 250 events has every note opened as a page of 50 has (told).
+- A completed task may have a `result` without a text, `{ "text": null }`: 20 of 26,936 tasks of one month (told).
 - The list of the notes of all buyers never answers with any filter (not seen by ourselves; in an account with two buyers it did, in 1.2 s). The list of a kind of cards gives every type a key writes.
 
 ## Tasks
@@ -200,7 +203,9 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - Seen once: a PATCH of `task_type_id`, `complete_till` and `duration` together answered 200, and `duration` stayed 0 for good while the other two were written. 36 tries in the same order did not bring it back. Whoever stands on `duration` reads the task after writing it.
 - **A PATCH of several leaves the missing out of a 200** without a word; when all are missing, 400 «Error 282.». One task twice is written once, the later words over the earlier, answered with the first place.
 - `filter[responsible_user_id]` of a person not in the account is ignored: everybody's tasks. A `filter[task_type]` amo does not know refuses the list («Invalid filter task type»). Unlike notes, tasks take a `to` without a `from`. `filter[entity_id]` takes 300 ids.
-- Not seen by ourselves: a type the account itself lists without a name is refused in the filter too; a change of the responsible person of many at once leaves a task's `updated_at`.
+- Not seen by ourselves: a type the account itself lists without a name is refused in the filter too.
+- **A change of the responsible person of many at once leaves a task's `updated_at`** (told: a change by hand, 279,000 events in 50 minutes: 0 of 219,658 tasks moved, though all 59,002 cards and their 694,000 notes did; one by one 141 of 141 tasks move it).
+- **A person's cards handed over to another tell nothing** (told, 15 minutes): 21,300 cards and 327,000 notes had a new `updated_at` and not one event of it; 559 completed tasks changed hands with neither an event nor a new time, found only by reading 120 days of tasks anew.
 
 ## Calls
 
@@ -213,13 +218,20 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 ## Events
 
 - Newest first and in no other order. `limit` reaches 250, the reference says 100.
-- `filter[entity_id]` takes 10 ids beside exactly one `entity`; `filter[created_by]` 10 people who are in the account (0 is the robot, as which a key writes unless `created_by` names a person). `filter[created_at][to]` without `from` is refused; `from` of 0 and of -1 are honoured. `value_before` and `value_after` by `value` take no heed of the case of letters.
-- **A range that ends on second T holds only a part of it**: of a second of 160 events `[T,T]` and `[T-1,T]` gave the same 27, `[T,T+1]` and wider all 160. So `[T,T]` finds one event of second T and not another.
+- `filter[entity]` alone takes several at once (`[]`, `[0]` or with commas). `filter[entity_id]` takes 10 ids beside exactly one `entity`; `filter[created_by]` 10 people who are in the account (0 is the robot, as which a key writes unless `created_by` names a person). `filter[created_at][to]` without `from` is refused; `from` of 0 and of -1 are honoured. `value_before` and `value_after` by `value` take no heed of the case of letters.
+- **A range that ends on second T holds only a part of it**: of a second of 160 events `[T,T]` and `[T-1,T]` gave the same 27, `[T,T+1]` and wider all 160. So `[T,T]` finds one event of second T and not another. Of a second above a page the wider ranges may leave one event out that `[T,T]` gives (told: seconds of 1043, 1164 and 1226 imported calls, `[T,T+1]` and `[T-2,T+2]` left one out for pages of 100, 200 and 250 alike; in fresh seconds `[T,T]` gives nothing or one).
 - **Inside one second there is no order**: the pages of a second overlap and leave some events out, the same ones for the same page size. Of 134 events of one second pages of 10 gave 127, of 25 gave 133, of 50 and more all of them; of 14, pages of 5 and of 4 gave 13, of 6 and 8 all.
+- **A second of up to 250 events is whole on one page** (told). Pages of 100 lost an event on the seam in 7 of 11 seconds of 114 to 202 events; of four seconds of 266 to 273, pages of 250 gave one event more than pages of 200 in three.
+- **The event of a letter or a call is dated by the letter or the call, and amo adds it later** (told). Not there at the next five minute tick: three letters of four (`incoming_mail`, `outgoing_mail`), one call of four (`incoming_call`, `outgoing_call`), `entity_direct_message` 17 %, `lead_added` 5 %, `incoming_chat_message` 4 %, `outgoing_chat_message` 1.5 %; of every other type together 10 of 67,000 in eleven weeks, all by seconds. Of 640 letters in three weeks the median came 4 minutes late, a quarter later than 10, a tenth later than 27, 2 % later than 2 hours, one 18 days; of 103 incoming calls 8 % later than 2 hours, of 233 outgoing none later than 45 minutes. **The note tells it:** the `updated_at` of the note of a letter or a call is the moment it was added.
+- Those eight types over 24 hours are 137 events, one page, 0.3 to 0.6 s; over 72 hours a page and a next one (told). `filter[type]=a,b,c` and `filter[type][n]=…` give the same, and exactly the events a reading of everything gives (256 of 256, told). Page 1 of everything over 30, 180 and 365 days: 0.3 to 0.6 s (told).
+- **A `filter[type]` amo does not know is refused with its name**: 400 `{ errors: { key: 'type', value: 'x' } }`, the first unknown one alone, however many there are. The eight late types are known to both technical accounts (`GET /events/types`: 243 and 324 types).
+- The `id` of an event does not tell how late it came: it is a ULID made of its `created_at`.
 - **A tie between cards moves no `updated_at`** of either. It is told by `entity_linked` (`value_after`) or `entity_unlinked` (`value_before`), one event for each side. **A company deleted or restored moves the `updated_at` of its deals**, a contact does not: after its restore amo tells `entity_linked` on both sides again (its deletion tells only `contact_deleted`), after a company's nothing tells of the tie. **A tie of a list's element with a deal does move the deal's `updated_at`** (tied and untied, measured together); the deal's event names the element with `link.entity.type: false`, the element's own event (`entity_type: catalog_element`) names the deal.
-- Two contacts merged by amo's own page: the one taken in is `contact_deleted`, the survivor `entity_merged`, their ties move by `entity_unlinked` and `entity_linked`. **Its notes are not moved but copied** to the survivor under new ids with their old `updated_at` (its common ones told as `common_note_deleted`, the copies by no event); its tasks are made anew under new ids (`task_added`, `task_deleted`).
+- Two contacts merged by amo's own page: the one taken in is `contact_deleted`, the survivor `entity_merged`, their ties move by `entity_unlinked` and `entity_linked`. **Its notes are not moved but copied** to the survivor under new ids with their old `updated_at` (its common ones told as `common_note_deleted`, the copies by no event); its tasks are made anew under new ids (`task_added`, `task_deleted`). **The survivor takes the earliest `created_at` of the merged** (told: 14 companies, 23 contacts). **After a merge old chat events change their `linked_talk_contact_id` to the survivor** (told: 7 of 7): an event is not quite immutable.
+- **Deals merged: the completed tasks of the one taken in are copied to the survivor under new ids with their old `created_at` and `updated_at`** (told). `task_added` (author 0) and `task_result_added` tell of a copy, never `task_completed`; who completed the task is `created_by` of `task_result_added`. Whoever reads tasks by `updated_at` alone never sees the copies.
+- **The events of a deleted deal are erased with it**, by their ids too: 79 events of 30 deals that a copy still holds (told).
 - **A time of the writer's own**: a deal ignores `updated_at` written to it (amo sets its clock, though a `PATCH` answers with what was sent); a contact keeps the one it is created with, a note the one it is created or changed with, a task the one it is changed with. A `created_at` in the past is kept, and the `…_added` event is dated by it: such a thing lands behind every reading by time.
-- A `filter[type]` amo does not know is refused; `custom_field_{id}_value_changed` goes alone, `custom_field_value_changed` finds the changes of every field. `value_before` and `value_after` each go with their types; a list in brackets answers 500 for `responsible_user_id`, filters nothing for `custom_field_values`: one string with commas works.
+- `custom_field_{id}_value_changed` goes alone, `custom_field_value_changed` finds the changes of every field. `value_before` and `value_after` each go with their types; a list in brackets answers 500 for `responsible_user_id`, filters nothing for `custom_field_values`: one string with commas works.
 
 ## Lists and their elements
 
@@ -342,21 +354,29 @@ Where amo has two ways to one thing. Measured in December 2026 on technical acco
 - In a partial outage the lists of notes, files, people, pipelines, catalogs, incoming requests and tags time out while deals, contacts and events are answered.
 - 500 as JSON («Internal Server Error», `type` httpstatus.es) and 500 to 504 as a page of HTML, for minutes at a time.
 - A 200 with an empty body or the JSON `null`; a 400 without words. Both have come from a loaded account.
-- A wide range of time of a busy account never answers (30 s and more) or is 504, while half of it answers in under a second; deep pages of a large list are slow (notes page 1500: 15 s).
-- **Depth costs time, not requests.** In an account of 16,000 notes page 64 ordered by `id` takes the same 0.3 s as page 1. In one of 300,000 deals a deep page of deals takes 1.8 to 2.5 s against 0.7 to 1.0 s for the first, page 1500 of notes 15 s against 0.4 s (the large account: not measured by ourselves).
+- A wide range of time of a busy account never answers (30 s and more) or is 504, while half of it answers in under a second.
+- **Where a bulk change lies, a page by `id` hangs and by `updated_at` does not** (told: one hour of 396,000 notes, page 1 by `id` 504 after 40 s, by `updated_at` 0.26 s; page 400 6.1 s against 2.2, page 1000 5.7 against 3.3, page 1500 6.9 against 3.2). Page 1 of 30, 180 and 365 days by `id`: 15.6, 16.1 and 10.4 s. In ordinary windows (10 minutes, 1, 7, 21 days) both orders cost the same: notes 0.2 to 0.3 s, tasks 0.2 to 0.45, contacts and companies 0.2 to 0.6, deals 0.7 to 2.5.
+- **Depth costs time, not requests.** In an account of 16,000 notes page 64 ordered by `id` takes the same 0.3 s as page 1. In the large one (told), by `id`:
+
+  | List without a filter | Pages         |          Seconds |
+  | --------------------- | ------------- | ---------------: |
+  | Deals                 | 1, 125, 250   |    1.5, 1.4, 1.9 |
+  | Tasks                 | 1, 1000, 1900 | 0.35, 12.2, 12.7 |
+  | Notes of deals        | 1, 1000, 4000 |    3.3, 4.6, 8.4 |
+
 - A page of 250 heavy cards now and then fails where 150 or 50 pass.
-- A page in the middle of a list may be short (249 of 250) and without `_links.next`: only 204 ends a list.
+- A page in the middle of a list may be short (249 of 250) and without `_links.next`: only 204 ends a list. Not one in 646 pages of cards of the large account (told).
 - A 404 of `GET /account` often passes by itself (also «File not found.» from amo's backend). `GET /oauth2/account/subdomain` answers 200 even for a removed integration: it only reads the key.
 - A request from an address outside the account's IP white list: 401 to everything, the exchange of keys too («Некорректные учетные данные»).
 - A task type of another integration: 403 «Client UUID mismatch».
 - amo's page may hand a widget a `disposable_token` from its cache that has expired already: ask anew past the cache.
 - A new message to the chats host is now and then answered 404 and taken later; 402 `PAYMENT_ERROR` blocks incoming messages; 403 «sender blocked by receiver»; a disconnect is a `DELETE` (a `POST` is an empty 404), of an account that is not connected a JSON 404 `ORIGIN_ACCOUNT_NOT_FOUND`, signed for another method 403 `ORIGIN_INVALID_SIGNATURE`. amo fetches the `media` of a message after it has taken it.
-- **A `new_message` repeated under its `msgid`** in the same `conversation_id` is 200 with amo's id of the first one, and there is no second; another text in it is dropped without a word. In another conversation it is a new message. The body is judged before that: without a `type`, or with an unknown one, 400 «invalid message type» (`error_sub_code` 202), without a `sender` 400 «field sender is required».
+- **A `new_message` repeated under its `msgid`** in the same `conversation_id` is 200 with amo's id of the first one, and there is no second; another text in it is dropped without a word. In another conversation it is a new message. The body is judged before that: without a `type`, or with an unknown one, 400 «invalid message type» (`error_sub_code` 202), without a `sender` 400 «field sender is required». So it is 78 minutes later too, with the former `msec_timestamp` or another. A `msgid` that is a number is 400 «Request has invalid fields, please check documentation».
 - The chats take **an empty text** (an empty message in the chat) and an unknown `source.external_id` (without a word of it). A message with `msec_timestamp` three hours back stands in `history` by that time. All of this measured by a program with a channel, on `silent` messages, December 2026.
 - The signature of a chat hook (`X-Signature`): told by a program with a living channel, four hooks of four did not match over the raw body; since it takes the body without the blanks at its ends as well, three of three match (December 2026). `readHook` takes both.
 - A chat history that passes over `offset` repeats one page for ever, an empty chat is 204. A thread of mail asked without parameters gives 10 letters; a closed mailbox is 403, a removed thread 404 or 410.
 - A form or a call of a known client that reaches amo by its own telephony or forms may go straight to «taken from incoming» (`created_by` 0), never shown among the requests.
-- amo adds mail with a time long past: it lands behind every window already read.
+- amo dates the event of a letter by the letter and adds it later: it lands behind every window already read (see Events).
 - An event of a changed responsible person with empty `value_before` and `value_after` (once in years); now and then a move between stages leaves no event.
 - An empty map of the page addresses comes as `[]` or `{}`, a map with consecutive keys as a list.
 - People of the first department come with the group 0 or none.

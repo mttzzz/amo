@@ -213,6 +213,7 @@ async function talk(side: Side, tell: Tell): Promise<void> {
     '?limit=2&page=2',
     '?page=9',
     '?query=a',
+    '?query=0',
     '?query=second',
     '?filter[name]=lib+third',
     '?filter[id][]=1',

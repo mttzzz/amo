@@ -1229,10 +1229,23 @@ test.each<[number, object, object]>([
   [400, { detail: 'Error 288.' }, { kind: 'not_found' }],
   [400, { detail: 'Field value not found' }, { kind: 'invalid' }],
   [400, { errors: { key: 'type' } }, { kind: 'invalid', faults: [{ path: 'filter.type', code: 'not_accepted' }] }],
+  [
+    400,
+    { errors: { key: 'type', value: 'incoming_mail' } },
+    { kind: 'invalid', faults: [{ path: 'filter.type', code: 'not_accepted', name: 'incoming_mail' }] },
+  ],
   [403, { error_type: 'ORIGIN_X' }, { kind: 'forbidden', faults: [{ path: '', code: 'ORIGIN_X' }] }],
   [404, { error_type: 'ORIGIN_Y' }, { kind: 'not_found', faults: [{ path: '', code: 'ORIGIN_Y' }] }],
   [404, { detail: 'Account not found' }, { kind: 'unavailable' }],
 ])('a %d with %o is told as it is meant', async (status, body, told) => {
   const amo = clientOf({ fetch: async (url) => (url.endsWith(ACCOUNT) ? json({}) : json(body, status)) })
   expect(await refusalOf(amo.with({ attempts: 1 }).transport.send('GET /api/v4/leads'))).toMatchObject(told)
+})
+
+/* The value of any filter but `type` may be a person's text: it does not get into an error. */
+test('a refused filter names no value but an event type', async () => {
+  const body = { errors: { key: 'created_by', value: '375290000001' } }
+  const amo = clientOf({ fetch: async (url) => (url.endsWith(ACCOUNT) ? json({}) : json(body, 400)) })
+  const error = await refusalOf(amo.with({ attempts: 1 }).transport.send('GET /api/v4/events'))
+  expect(error.faults).toEqual([{ path: 'filter.created_by', code: 'not_accepted' }])
 })

@@ -7,6 +7,17 @@ import { first, type Json, type Section, type Side, type Tell } from './side.ts'
    what a deletion takes with it, what a tie moves; and the walk itself over a small account. */
 
 const PIPELINE = '/api/v4/leads/pipelines'
+/* The types of events that come late, which a pass of the walk reads a day back once an hour. */
+const LATE = [
+  'incoming_mail',
+  'outgoing_mail',
+  'incoming_call',
+  'outgoing_call',
+  'entity_direct_message',
+  'lead_added',
+  'incoming_chat_message',
+  'outgoing_chat_message',
+]
 const now = () => Math.floor(Date.now() / 1000)
 
 /* Tasks are not taken away by the script's harness. */
@@ -154,6 +165,42 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   tellOf('tasks after a restore', await named(`/api/v4/tasks?${ofTasks}`, 'tasks'))
   tellOf('events after a restore', await gone(deletedAt))
 
+  /* The late types: the account knows them, and an unknown one is refused by its name, the first alone. */
+  const types = new Set(rows(await ask('GET', '/api/v4/events/types'), 'events_types').map(({ key }) => key))
+  tellOf(
+    'late event types the account knows',
+    LATE.filter((type) => types.has(type)),
+  )
+  const refused = await ask('GET', '/api/v4/events?filter[type]=incoming_call,lib_no_such,lib_nor_this')
+  tellOf('an unknown event type', [refused.status, refused.body?.errors])
+
+  /* A load of events may name several entities at once. */
+  const both = `filter[entity][]=lead&filter[entity][]=contact&filter[created_at][from]=${from}&limit=250`
+  const entities = rows(await ask('GET', `/api/v4/events?${both}`), 'events').map(({ entity_type }) => entity_type)
+  tellOf(
+    'events of two entities at once',
+    [...new Set(entities)].toSorted((a, b) => String(a).localeCompare(String(b))),
+  )
+
+  /* By `updated_at` a silent window is asked: obeyed both ways by cards and notes, upwards alone by tasks. */
+  for (const path of [`leads/${leads[1]}`, `contacts/${contacts[1]}`, `leads/${leads[0]}`, `contacts/${contacts[0]}`]) {
+    await Bun.sleep(1100)
+    await ask('PATCH', `/api/v4/${path}`, { name: 'LIB walk ordered' })
+  }
+  for (const [what, path, key] of [
+    ['leads', '/api/v4/leads', 'leads'],
+    ['contacts', '/api/v4/contacts', 'contacts'],
+    ['tasks', '/api/v4/tasks', 'tasks'],
+  ] as const) {
+    const changedSince = `filter[updated_at][from]=${from}&filter[updated_at][to]=${now() + 5}`
+    for (const direction of ['asc', 'desc']) {
+      tellOf(
+        `${what} by time, ${direction}`,
+        await named(`${path}?${changedSince}&order[updated_at]=${direction}`, key),
+      )
+    }
+  }
+
   await ask('DELETE', `/api/v4/leads/unsorted/${uid}/decline`, {})
 }
 
@@ -238,7 +285,7 @@ async function work(amo: Amo): Promise<Json> {
         feed === 'events' ? labels.size : [...labels].toSorted((a, b) => a.localeCompare(b)),
       ]),
     )
-    return { result, gone }
+    return { result, gone, found }
   }
 
   const feeds = ['leads', 'contacts', 'companies', 'tasks', 'notes:leads', 'unsorted'] as const
@@ -260,8 +307,14 @@ async function work(amo: Amo): Promise<Json> {
   await amo.leads.link(leads[3]?.id ?? 0, { contacts: [contacts[6]?.id ?? 0] })
   await createPrivate(amo).remove('leads', [leads[4]?.id ?? 0])
   await createPrivate(amo).duplicates.merge('contacts', [contacts[0]?.id ?? 0, merged])
+  /* A call of an hour ago that is added now: only the reading back of the late types can find its event. */
+  const heard = leads[5]?.id ?? 0
+  const call = { uniq: `LIB-${from}`, duration: 5, source: 'LIB', phone: '375290000001' }
+  await amo.leads.notes(heard).add({ note_type: 'call_in', params: call, created_at: now() - 3600 })
   await Bun.sleep(3000)
-  const changed = await read([cursor], ticking)
+  /* The reading back comes once an hour: this cursor is made to believe the hour has passed. */
+  const changed = await read([{ ...cursor, lateAt: (cursor.lateAt ?? 0) - 3600 }], ticking)
+  told['a call added late is read'] = changed.found.get('events')?.has(`incoming_call ${heard}`) ?? false
   for (const [feed, labels] of Object.entries(changed.result)) {
     if (feed !== 'events') told[feed] = labels
   }

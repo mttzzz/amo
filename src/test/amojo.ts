@@ -56,7 +56,7 @@ export function refusedSignature(
 }
 
 const bodyOf = (ctx: Ctx) => (isObject(ctx.body) ? ctx.body : {})
-const invalid = () => refusal(400, 'BAD_REQUEST', 'BAD_REQUEST')
+const invalid = () => refusal(400, 'VALIDATION_ERROR', 'Request has invalid fields, please check documentation')
 
 export function connectChannel(ctx: Ctx): Reply {
   const { account_id, title = 'Channel', hook_api_version, is_time_window_disabled = false } = bodyOf(ctx)

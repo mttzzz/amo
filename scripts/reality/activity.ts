@@ -259,13 +259,20 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   /* Pins. */
   const pin = (what: string, id: number, to = 'pin') =>
     some(what, 'POST', `/api/v4/leads/notes/${id}/${to}`, undefined, (body) => body)
+  const { updated_at: unpinnedAt } = (await ask('GET', `/api/v4/leads/notes/${common}`)).body
+  const pinned = (what: string) =>
+    some(what, 'GET', `/api/v4/leads/notes/${common}?with=is_pinned`, undefined, (body) => ({
+      is_pinned: body?.is_pinned,
+      isMoved: body?.updated_at !== unpinnedAt,
+    }))
+  await Bun.sleep(1100)
   await pin('pin', common)
-  await some('pinned', 'GET', `/api/v4/leads/notes/${common}?with=is_pinned`, undefined, (body) => body?.is_pinned)
+  await pinned('pinned')
   await pin('pin again', common)
   await pin('pin a message', note('sms_in'))
   await pin('pin a missing one', 1)
   await pin('unpin', common, 'unpin')
-  await some('unpinned', 'GET', `/api/v4/leads/notes/${common}?with=is_pinned`, undefined, (body) => body?.is_pinned)
+  await pinned('unpinned')
 
   /* Tasks. */
   const till = now() + 3600

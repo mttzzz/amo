@@ -171,7 +171,7 @@ test('what somebody has set since stays; several options are added to', async ()
   await write('leads', merged(was), was)
   const now = await read('leads', 10)
   expect(now).toMatchObject({ name: 'Later', price: 999, status_id: 143, responsible_user_id: 3 })
-  expect([500, 501].map((id) => valuesOf(now, id))).toEqual([['later'], [2, 1]])
+  expect([500, 501].map((id) => valuesOf(now, id))).toEqual([['later'], [1, 2]])
   expect(tied()).toEqual(['companies:31', 'contacts:1', 'contacts:2:main'])
 })
 

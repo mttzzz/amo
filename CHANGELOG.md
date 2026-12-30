@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+What large living accounts have shown.
+
+**Cured**
+
+- A completed task whose `result` has no text is read like any other: it went to `rejected`, and a copy lost it. `Task['result']['text']` may be `null` now: a program that reads it as a string is told so by its types.
+- `webhooks.all` and `ensure` no longer put the address of a hook, which often holds a secret, into the url of a request. The hundred and first hook is `invalid` with `limit_reached`.
+- `tags(…).pages({ query: '0' })` and `{ name: '0' }` are refused (`too_short`): amo takes "0" for nothing and gives every tag.
+
+**`/walk`**
+
+- Events of letters and calls come late (amo dates them by the letter or the call): once an hour a pass of `changes('events')` reads eight such types a day back. One request an hour in a quiet account.
+- A window of cards or notes that does not answer by `id`, where a bulk change lies, is asked once by `updated_at`, which tells the right width at once.
+- A second with more events than a page is asked for by itself too: the wider ranges may all leave one out.
+- `load('events', { entity: ['lead'] })`: of what entities.
+- A cursor stored by 0.1.0 goes on.
+
+**`/test`** plays what was measured since: `query=0` gives everything, several options come back in the order of the field's list, a repeated `msgid` is answered with the first message, a hundred hooks at most, late events, a second above a page.
+
 ## 0.1.0 (30.12.2026)
 
 The first version, compared with two real accounts by 1,400 questions.

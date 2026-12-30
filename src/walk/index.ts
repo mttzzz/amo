@@ -6,6 +6,7 @@ import { z } from '#zod'
 import type { Priority } from '../budget.ts'
 import type { Amo } from '../client.ts'
 import { AmoError } from '../errors.ts'
+import type { EventEntity } from '../events.ts'
 import { rangeQuery } from '../pages.ts'
 import { checked } from '../requests.ts'
 import { type Cursor, type Feed, FOLLOWED, type Followed, OPERATION, readCursor } from './cursor.ts'
@@ -44,13 +45,22 @@ export interface LoadOptions {
   newest?: boolean
   /** `events`: the types wanted; `notes:…`: the types of notes. */
   types?: readonly string[]
+  /**
+   * `events`: of what entities, `['lead']` for those of deals alone. A copy that follows needs every entity, so a cursor of
+   * changes does not take it.
+   */
+  entity?: readonly EventEntity[]
 }
 
 export interface ChangesOptions {
   /** All written before this second is known already; now by default. */
   since?: number
-  /** Each pass reads again so many seconds: amo shows some writes late. 600. */
+  /**
+   * Each pass reads again so many seconds: amo shows some writes late. 600. Of `events` the types that amo dates by a
+   * letter or a call and adds later are read a day back once an hour besides, whatever the overlap.
+   */
   overlap?: number
+  /** `events`: the types wanted, and of the late ones only these are read back; `notes:…`: the types of notes. */
   types?: readonly string[]
   /**
    * Of `events`: the feeds whose copies they keep right. After an event, what no list tells is asked of amo and given as
@@ -120,7 +130,7 @@ function whole(path: string, value: number, least: number, most = Number.MAX_SAF
 function begin<F extends Feed>(
   feed: F,
   types: readonly string[] | undefined,
-  rest: Pick<Cursor<F>, 'mode' | 'left' | 'newest' | 'since' | 'overlap' | 'follow' | 'noteTypes'>,
+  rest: Pick<Cursor<F>, 'mode' | 'left' | 'newest' | 'since' | 'overlap' | 'follow' | 'noteTypes' | 'entity'>,
 ): Cursor<F> {
   const wanted = checked(OPERATION, typesShape, types)
   if (wanted && feed !== 'events' && !feed.startsWith('notes:')) refuse('types', 'not_of_feed')
@@ -244,7 +254,7 @@ export function createWalk(amo: Amo, options: WalkOptions = {}): Walk {
   }
 
   return {
-    load(feed, { from, to, newest, types } = {}) {
+    load(feed, { from, to, newest, types, entity } = {}) {
       /* amo filters none of these by time: a range would be taken and not obeyed. */
       if (familyOf(feed) === 'whole') {
         const given = Object.entries({ from, to, newest }).find(([, value]) => value !== undefined)
@@ -257,9 +267,15 @@ export function createWalk(amo: Amo, options: WalkOptions = {}): Walk {
       const first = Math.max(2, from ?? BEGINNING)
       const left = first <= until ? { from: first, to: until } : null
       const since = Math.min(until, present)
-      return begin(feed, types, { mode: 'load', left, newest: newest ?? true, since, overlap: 0 })
+      if (entity !== undefined && feed !== 'events') refuse('entity', 'not_of_feed')
+      const entities = checked(OPERATION, typesShape, entity)
+      const rest = { mode: 'load' as const, left, newest: newest ?? true, since, overlap: 0 }
+      return begin(feed, types, { ...rest, ...(entities && { entity: [...entities] }) })
     },
-    changes(feed, { since = now(), overlap = OVERLAP, types, follow, noteTypes } = {}) {
+    changes(feed, given = {}) {
+      /* Following needs the events of every entity: one that is filtered out would be followed by nobody. */
+      if ('entity' in given) refuse('entity', 'unrecognized_keys')
+      const { since = now(), overlap = OVERLAP, types, follow, noteTypes } = given
       rangeQuery(OPERATION, 'updated_at', { from: since })
       whole('overlap', overlap, 0)
       if (follow !== undefined && feed !== 'events') refuse('follow', 'not_of_feed')

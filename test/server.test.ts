@@ -396,6 +396,21 @@ describe('reading', () => {
     expect((await links(Array.from({ length: 51 }, (_, index) => index + 1))).status).toBe(400)
     expect((await get(server, '/api/v4/leads/1002/links')).body._embedded.links).toEqual([])
   })
+
+  test('a search by 0 is none: everything comes, as PHP takes it for nothing', async () => {
+    const server = await start({
+      leads: [{ id: 1, name: 'Deal' }],
+      catalogs: [{ id: 7, name: 'List' }],
+      catalogElements: [{ id: 70, catalog_id: 7, name: 'Thing' }],
+    })
+    await ask(server, 'POST', '/api/v4/leads/tags', [{ name: 'Hot' }])
+    for (const path of ['leads', 'catalogs/7/elements', 'leads/tags']) {
+      expect((await get(server, `/api/v4/${path}?query=0`)).status).toBe(200)
+      expect((await get(server, `/api/v4/${path}?query=00`)).status).toBe(204)
+    }
+    expect(server.requests.at(-2)?.ignored).toEqual(['query=0'])
+    expect((await get(server, '/api/v4/leads/tags?filter[name]=0')).status).toBe(200)
+  })
 })
 
 describe('writing', () => {
@@ -419,6 +434,26 @@ describe('writing', () => {
   }
   const one = '/api/v4/leads/1001'
   const set = (field_id: number, values: unknown) => ({ custom_fields_values: [{ field_id, values }] })
+
+  test('options come back in the order of the list of the field, by `sort` and then by id, not as written', async () => {
+    const enums = Object.entries({ Delta: 40, Alpha: 30, Bravo: 10, Charlie: 10 }).map(([value, sort], id) => ({
+      id: id + 1,
+      value,
+      sort,
+    }))
+    const server = await start({
+      ...seed,
+      fields: { leads: [{ id: 501, type: 'multiselect', name: 'Colours', enums }] },
+    })
+    await ask(
+      server,
+      'PATCH',
+      one,
+      set(501, [{ value: 'Delta' }, { value: 'Charlie' }, { value: 'Alpha' }, { value: 'Bravo' }]),
+    )
+    const [field] = (await get(server, one)).body.custom_fields_values ?? []
+    expect(field?.values.map(({ value }) => value)).toEqual(['Bravo', 'Charlie', 'Alpha', 'Delta'])
+  })
 
   test('a PATCH replaces all values of a field, null removes the field, nothing else moves', async () => {
     const server = await start(seed)

@@ -139,6 +139,17 @@ export function requestId(item: unknown, index: number): string {
 
 export const link = (ctx: Ctx, path: string) => ({ self: { href: `${ctx.origin}/api/v4/${path}` } })
 
+/** PHP takes "0" for nothing: a search by it is none, and every element comes. */
+export const isNothing = (text: string): boolean => text === '' || text === '0'
+
+/** The words of a search, `''` when there is none. */
+export function searchOf(ctx: Ctx): string {
+  const query = ctx.query.get('query') ?? ''
+  if (!isNothing(query) && query.trim() !== '') return query
+  if (ctx.query.has('query')) ctx.ignore(`query=${query}`)
+  return ''
+}
+
 /** The values of `with` that the address knows; the rest are ignored in silence. */
 export function withs(ctx: Ctx, known: string[]): Set<string> {
   const asked = new Set(ctx.query.get('with')?.split(',').filter(Boolean))

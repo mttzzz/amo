@@ -552,6 +552,19 @@ test('a hook of other events, another order or another spelling is changed, a wr
   expect(server.requests).toHaveLength(before)
 })
 
+test('the address of a hook stays out of the urls of requests; an account holds a hundred', async () => {
+  const hooks = Array.from({ length: 99 }, (_, place) => ({ destination: `${HOOK}/${place}`, settings: ['add_lead'] }))
+  const { server, amo } = await start({ webhooks: hooks })
+  const wanted = { destination: `${HOOK}/secret`, settings: ['add_lead'] as const }
+  expect((await amo.webhooks.ensure(wanted)).done).toBe('created')
+  expect((await amo.webhooks.ensure(wanted)).done).toBe('kept')
+  expect(await amo.webhooks.all({ destination: wanted.destination })).toHaveLength(1)
+  expect(JSON.stringify(server.requests.map(({ path, query }) => [path, query]))).not.toContain('secret')
+
+  const refused = await refusalOf(amo.webhooks.ensure({ ...wanted, destination: `${HOOK}/more` }))
+  expect(refused).toMatchObject({ kind: 'invalid', faults: [{ code: 'limit_reached' }] })
+})
+
 test('a hook taken away to be made anew keeps its order, and whatever fails then says «look first»', async () => {
   const seed: StartOptions = { webhooks: [{ destination: HOOK, settings: ['add_lead'], disabled: true, sort: 7 }] }
   const wanted = { destination: HOOK, settings: ['add_lead'] as const }

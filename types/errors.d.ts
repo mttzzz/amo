@@ -39,7 +39,8 @@ export interface Fault {
   code: string
   /** How many characters fit, when the fault is the length. */
   max?: number
-  /** Of a fault in the value of a custom field: the field as the account calls it, for a person; `path` has its id or code. */
+  /** Of a fault in the value of a custom field: the field as the account calls it, for a person; `path` has its id or code.
+   *  Of a refused `filter.type`: the type amo does not know. */
   name?: string
 }
 interface Details {

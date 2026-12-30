@@ -101,7 +101,7 @@ export interface Task {
   /** amo is PHP: an empty result is an empty list, not an empty object. */
   result:
     | {
-        text: string
+        text: string | null
       }
     | never[]
   complete_till: number
