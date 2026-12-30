@@ -351,6 +351,7 @@ Where amo has two ways to one thing. Measured in December 2026 on technical acco
 - A task type of another integration: 403 «Client UUID mismatch».
 - amo's page may hand a widget a `disposable_token` from its cache that has expired already: ask anew past the cache.
 - A new message to the chats host is now and then answered 404 and taken later; 402 `PAYMENT_ERROR` blocks incoming messages; 403 «sender blocked by receiver»; a disconnect is a `DELETE` (a `POST` is an empty 404), of an account that is not connected a JSON 404 `ORIGIN_ACCOUNT_NOT_FOUND`, signed for another method 403 `ORIGIN_INVALID_SIGNATURE`. amo fetches the `media` of a message after it has taken it.
+- The signature of a chat hook (`X-Signature`): told by a program with a living channel, four hooks of four did not match over the raw body; since it takes the body without the blanks at its ends as well, three of three match (December 2026). `readHook` takes both.
 - A chat history that passes over `offset` repeats one page for ever, an empty chat is 204. A thread of mail asked without parameters gives 10 letters; a closed mailbox is 403, a removed thread 404 or 410.
 - A form or a call of a known client that reaches amo by its own telephony or forms may go straight to «taken from incoming» (`created_by` 0), never shown among the requests.
 - amo adds mail with a time long past: it lands behind every window already read.
