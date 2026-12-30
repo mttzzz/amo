@@ -31,7 +31,7 @@ if (hook?.kind === 'message') queue(hook.message)
 | `deliveryStatus(msgid, status)` | `msgid` is amo's. The field goes under both names amo documents, `status_code` and `delivery_status`                                                                                                           |
 | `history(amoChatId)`            | amo's id of the chat (`createChat`, `conversation.id` of a hook), not your `conversation_id`; newest first, 50 a page; empty for a chat that is not there                                                      |
 
-- After `unknown_outcome`: `send` the same again **with the same `msgid`**, the chats do not take two messages of one (amo's guide), so a refusal of the repeat means that the first had arrived. Everything else (`createChat`, `edit`, `react`, `typing`, `deliveryStatus`, `connect`, `disconnect`): send it again.
+- After `unknown_outcome`: `send` the same again **with the same `msgid`**, the chats do not take two messages of one (amo's guide; how the second is refused has not been seen). A refusal of the repeat may also be about the message itself: look in `history` for the one whose `message.client_id` is your `msgid`. There, amo has it. Everything else (`createChat`, `edit`, `react`, `typing`, `deliveryStatus`, `connect`, `disconnect`): send it again.
 - amo fetches `media` after it has accepted the message: keep the file reachable for a while.
 - Refusals: `unauthorized` (wrong secret or signature), `switched_off` with `channel` (the account is not connected), `not_paid` (amo takes no incoming messages of an unpaid account), `forbidden` with the fault `receiver blocked_sender`.
 - A hook is sent once and waits a few seconds: check the signature over the raw bytes, queue, answer 200.
