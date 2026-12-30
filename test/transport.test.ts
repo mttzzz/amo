@@ -1,15 +1,19 @@
 import { afterEach, expect, jest, test } from 'bun:test'
 import { getEventListeners } from 'node:events'
 
+import { createAmojo } from '../src/chats/index.ts'
+import { createFiles } from '../src/files/index.ts'
 import {
   AmoError,
   type AmoOptions,
+  type Budget,
   createAmo,
   createBudget,
   type Ending,
   isAmoError,
   type Observation,
 } from '../src/index.ts'
+import { createPage, tasks } from '../src/page/index.ts'
 import { type AmoServer, startAmo } from '../src/test/index.ts'
 import { clientOf, flush, json, ORIGIN, pass, refusalOf } from './support.ts'
 
@@ -1248,4 +1252,59 @@ test('a refused filter names no value but an event type', async () => {
   const amo = clientOf({ fetch: async (url) => (url.endsWith(ACCOUNT) ? json({}) : json(body, 400)) })
   const error = await refusalOf(amo.with({ attempts: 1 }).transport.send('GET /api/v4/events'))
   expect(error.faults).toEqual([{ path: 'filter.created_by', code: 'not_accepted' }])
+})
+
+/* Every section that repeats, over a way out that never answers sensibly. The budget is out of the way: its own silence after
+   a 429 is not the pause between repeats. */
+const NO_QUEUE: Budget = { turn: async () => 0, limited: () => undefined }
+function repeating(options: Pick<AmoOptions, 'pausesMs' | 'fetch'>): Record<string, () => Promise<unknown>> {
+  const common = { ...options, budget: NO_QUEUE }
+  const amo = clientOf(common)
+  const chat = createAmojo({ ...common, channelId: 'c', channelSecret: 's', writes: 'on' }).scope('c_1')
+  const message = { type: 'text' as const, text: 'x' }
+  return {
+    'a read': () => amo.leads.get(1),
+    'a read of another manner': () => amo.with({ priority: 'low' }).leads.get(1),
+    'the directory': () => amo.directory.pipelines(),
+    'the page': () => tasks(createPage({ ...common, origin: ORIGIN })).get(1),
+    'a file': () => createFiles(amo).get('00000000-0000-4000-8000-000000000001'),
+    'a chat': () => chat.history('chat').next(),
+    'a message of a chat': () =>
+      chat.send({ msgid: 'm', conversation_id: 'c', sender: { id: 'p', name: 'P' }, message }),
+  }
+}
+
+test('a repeat waits 0.3, 1 and 3 seconds, or what the tests of a project say, in every section', async () => {
+  async function pausesOf(ask: () => Promise<unknown>, sent: () => number, expected: readonly number[]) {
+    const refusal = refusalOf(ask())
+    await flush()
+    for (const [index, ms] of expected.entries()) {
+      expect(sent()).toBe(index + 1)
+      await pass(ms - 1)
+      expect(sent()).toBe(index + 1)
+      await pass(1)
+    }
+    expect(sent()).toBe(expected.length + 1)
+    await refusal
+  }
+  jest.useFakeTimers()
+  for (const [pausesMs, expected] of [
+    [undefined, [300, 1000, 3000]],
+    /* The last one holds for those after it. */
+    [
+      [40, 5],
+      [40, 5, 5],
+    ],
+  ] as const) {
+    let sent = 0
+    const answer = async (_url: string, { method }: RequestInit) => {
+      sent += 1
+      return new Response('', { status: method === 'POST' ? 404 : 502 })
+    }
+    for (const [what, ask] of Object.entries(repeating({ pausesMs, fetch: answer }))) {
+      sent = 0
+      /* A new message is sent three times at most. */
+      await pausesOf(ask, () => sent, what === 'a message of a chat' ? expected.slice(0, 2) : expected)
+    }
+  }
 })

@@ -15,6 +15,8 @@ server.keys = ['secret'] // only these bearer keys; by default any key is accept
 
 Beside the seed, `startAmo` takes `now` (seconds or a function, for tests that stand still), `port`, `perSecond` (above it an honest 429, a sliding second of real time) and `keepAlive`. `server.close()` also kills open connections.
 
+**A test of a silence need not sit it out:** `createAmo({ pausesMs: [0] })` repeats at once what it would repeat after 0.3, 1 and 3 seconds; `createPage` and `createAmojo` take it too. After a 429 the budget keeps its own second of silence: a `budget` of the test's own (`{ turn: async () => 0, limited() {} }`) does not.
+
 Every answer closes its connection. With `keepAlive: true` connections are kept, as amo keeps them, and what a client then repeats by itself is seen in `server.requests`: Bun sends a DELETE again when a kept connection closes without an answer, unless it asked `keepalive: false`.
 
 ## Signing in

@@ -21,6 +21,8 @@ export interface AmojoOptions {
   attempts?: number
   priority?: Priority
   timeoutsMs?: readonly number[]
+  /** For tests, as in `createAmo`. */
+  pausesMs?: readonly number[]
   signal?: AbortSignal
 }
 export type ChatConnect = {

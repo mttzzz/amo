@@ -3,7 +3,6 @@ import { z } from '#zod'
 import { readBody } from '../answers.ts'
 import { AmoError, isAmoError } from '../errors.ts'
 import { checked } from '../requests.ts'
-import { sleep } from '../time.ts'
 import type { Answer, Transport } from '../transport.ts'
 import { type DriveFile, driveFileShape, uuidShape } from './shapes.ts'
 
@@ -38,7 +37,6 @@ export type UploadOptions = z.input<typeof options>
 const SESSION = 'POST /v1.0/sessions'
 const PART = 'POST /upload/{session_token}'
 
-const PAUSES_MS = [300, 1000, 3000] as const
 /* Our clock and amo's may differ: a file counts as made by this upload when it is not older than its beginning by more. */
 const CLOCKS_APART_S = 60
 
@@ -197,8 +195,6 @@ export async function upload(
   /* The file may be there: another session could make a second one. */
   let mayBeMade = false
 
-  const pause = (attempt: number) => sleep(PAUSES_MS[attempt - 1] ?? PAUSES_MS[2], drive.signal)
-
   async function send(url: string, raw: Uint8Array<ArrayBuffer>): Promise<Answer> {
     try {
       return await drive.send(PART, { url, raw })
@@ -221,7 +217,7 @@ export async function upload(
         mayBeMade = true
         if (attempt >= drive.attempts) throw error
         // oxlint-disable-next-line no-await-in-loop -- a pause between the tries
-        await pause(attempt)
+        await drive.pauseAfter(attempt)
         continue
       }
       mayBeMade = true
@@ -248,7 +244,7 @@ export async function upload(
         throw new AmoError('unknown_outcome', { operation: PART, faults: [{ path: '', code: 'made_but_not_found' }] })
       }
       // oxlint-disable-next-line no-await-in-loop -- a pause between the searches
-      await pause(attempt)
+      await drive.pauseAfter(attempt)
     }
   }
 
@@ -289,7 +285,7 @@ export async function upload(
         const isGone = isAmoError(error, 'unknown_outcome', 'not_found')
         if (!isGone || mayBeMade || attempt >= drive.attempts || (content.isOnce && isRead)) throw error
         // oxlint-disable-next-line no-await-in-loop -- amo is not asked again at once
-        await pause(attempt)
+        await drive.pauseAfter(attempt)
       }
     }
   }

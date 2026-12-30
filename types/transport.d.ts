@@ -60,6 +60,8 @@ export interface TransportOptions {
   attempts: number
   /** How long the first, the second... attempt of a read may take, the last one holds for those after it. */
   timeoutsMs?: readonly number[]
+  /** The pause after the first, the second... attempt, the last one holds for those after it. */
+  pausesMs?: readonly number[]
   signal?: AbortSignal
   /** Asked with the rights of this person: only the key of an administrator may do so. */
   asUser?: number
@@ -122,4 +124,7 @@ export interface Transport {
   /** How often the manners allow to try, and their deadline. */
   readonly attempts: number
   readonly signal: AbortSignal | undefined
+  /** The pause between this attempt, counted from 1, and the next, for whoever repeats a work of several requests. The
+   *  deadline ends it with its reason. */
+  pauseAfter: (attempt: number) => Promise<void>
 }

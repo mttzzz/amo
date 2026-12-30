@@ -62,6 +62,8 @@ export interface TransportOptions {
   attempts: number
   /** How long the first, the second... attempt of a read may take, the last one holds for those after it. */
   timeoutsMs?: readonly number[]
+  /** The pause after the first, the second... attempt, the last one holds for those after it. */
+  pausesMs?: readonly number[]
   signal?: AbortSignal
   /** Asked with the rights of this person: only the key of an administrator may do so. */
   asUser?: number
@@ -128,9 +130,12 @@ export interface Transport {
   /** How often the manners allow to try, and their deadline. */
   readonly attempts: number
   readonly signal: AbortSignal | undefined
+  /** The pause between this attempt, counted from 1, and the next, for whoever repeats a work of several requests. The
+   *  deadline ends it with its reason. */
+  pauseAfter: (attempt: number) => Promise<void>
 }
 
-const PAUSES_MS = [300, 1000, 3000] as const
+const PAUSES_MS: readonly number[] = [300, 1000, 3000]
 /* Now and then amo does not answer one request at all, for a minute, while the same one asked again takes half a second. So
    where a person waits the first tries are short. */
 const PATIENCE_MS = { high: [10_000, 20_000, TIMEOUT_MS], low: [TIMEOUT_MS] } as const
@@ -156,6 +161,9 @@ export function createTransport(options: TransportOptions): Transport {
   const isHome = home === origin
   const keyChangesAllowed = keyHeader === undefined ? KEY_CHANGES : 1
   const timeoutsMs = options.timeoutsMs ?? PATIENCE_MS[priority]
+  const { pausesMs = PAUSES_MS } = options
+
+  const pauseAfter = (number: number): Promise<void> => sleep(pausesMs[number - 1] ?? pausesMs.at(-1) ?? 0, signal)
 
   function held(given: AccountKey): Held {
     if (typeof given === 'string') return { key: given, origin: isHome ? home : origin }
@@ -290,7 +298,7 @@ export function createTransport(options: TransportOptions): Transport {
     /* Of a write both mean that amo has done nothing. Without a status it was the budget that refused. */
     const isPassing = error.kind === 'unavailable' || (error.kind === 'limited' && error.status !== undefined)
     if (!isPassing || number >= attempts) throw error
-    await sleep(PAUSES_MS[number - 1] ?? PAUSES_MS[2], signal)
+    await pauseAfter(number)
     return run(request, await keyNow(request), number + 1, keyChanges)
   }
 
@@ -300,6 +308,7 @@ export function createTransport(options: TransportOptions): Transport {
     },
     attempts,
     signal,
+    pauseAfter,
     with: (changed) => createTransport({ ...options, origin: isHome ? home : origin, home, ...changed }),
     async send(operation, parts = {}) {
       const request = requestOf(options, operation, parts)

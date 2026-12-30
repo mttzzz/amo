@@ -1,5 +1,3 @@
-import { setTimeout as sleep } from 'node:timers/promises'
-
 import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
@@ -43,6 +41,8 @@ export interface AmojoOptions {
   attempts?: number
   priority?: Priority
   timeoutsMs?: readonly number[]
+  /** For tests, as in `createAmo`. */
+  pausesMs?: readonly number[]
   signal?: AbortSignal
 }
 
@@ -334,8 +334,9 @@ const STATUS = 'POST /{scope_id}/{msgid}/delivery_status'
 const HISTORY = 'GET /{scope_id}/chats/{conversation_id}/history'
 /* amo gives no more. */
 const HISTORY_PAGE = 50
-/* A message is now and then refused with 404 for a while, and the same one is taken later (seen by projects). */
-const RETRY_MS = [300, 1000] as const
+/* A message is now and then refused with 404 for a while, and the same one is taken later (seen by projects): so often it is
+   sent, unless the manners allow less. */
+const MOST_SENT = 3
 
 /** `timestamp` and `msec_timestamp` of a message: what is given, the rest from the other or from the clock. */
 function moments(timestamp: number | undefined, msec: number | undefined) {
@@ -359,6 +360,7 @@ export function createAmojo(options: AmojoOptions): Amojo {
     observe,
     ended,
     timeoutsMs,
+    pausesMs,
     signal,
   } = options
   if (new URL(origin).origin !== origin) throw new TypeError(`origin must be bare, like ${ORIGIN}`)
@@ -371,22 +373,13 @@ export function createAmojo(options: AmojoOptions): Amojo {
     priority,
     attempts,
     timeoutsMs,
+    pausesMs,
     signal,
     observe,
     ended,
     sign: ({ method, url, body }) =>
       signedHeaders(channelSecret, { method, path: new URL(url).pathname, body, date: new Date() }),
   })
-
-  async function pause(ms: number): Promise<void> {
-    try {
-      await sleep(ms, undefined, { signal })
-    } catch (error) {
-      /* The caller's own reason and not the timer's. */
-      signal?.throwIfAborted()
-      throw error
-    }
-  }
 
   /** A new message refused with 404 is asked again. */
   async function sendNew(parts: Parts): Promise<Answer> {
@@ -395,10 +388,9 @@ export function createAmojo(options: AmojoOptions): Amojo {
         // oxlint-disable-next-line no-await-in-loop -- one attempt after another
         return await transport.send(SEND, parts)
       } catch (error) {
-        const wait = RETRY_MS[attempt - 1]
-        if (wait === undefined || attempt >= transport.attempts || !isPassing404(error)) throw error
+        if (attempt >= Math.min(MOST_SENT, transport.attempts) || !isPassing404(error)) throw error
         // oxlint-disable-next-line no-await-in-loop -- the pause between them
-        await pause(wait)
+        await transport.pauseAfter(attempt)
       }
     }
   }

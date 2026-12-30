@@ -3,7 +3,7 @@ import { Readable } from 'node:stream'
 
 import { createFiles, type DriveFile, fileValue, type Files } from '../src/files/index.ts'
 import type { AmoFetch, AmoOptions } from '../src/index.ts'
-import { startAmo, type StartOptions } from '../src/test/index.ts'
+import { startAmo, type StartOptions, type TrapName, type TrapOn } from '../src/test/index.ts'
 import { clientOf, refusalOf } from './support.ts'
 
 /* AMO DRIVE through the client, against a server that misleads as Drive does. */
@@ -494,7 +494,7 @@ describe('after a silence about the last part', () => {
   })
 
   test('a silence that goes on is unknown_outcome, with one file and no other session', async () => {
-    const { server, files, sessions } = await start()
+    const { server, files, sessions } = await start({}, { pausesMs: [0] })
     server.trap('lost_answer', { on: 'POST /upload/{session_token}' })
     const refusal = await refusalOf(files.upload(FOUR, { file_name: 'a.txt' }))
     expect([refusal.kind, server.world.drive.files.size, sessions()]).toEqual(['unknown_outcome', 1, 1])
@@ -952,6 +952,28 @@ describe('the ties of a card', () => {
         .attach([OFFER]),
     )
     expect([refusal.kind, refusal.reason]).toEqual(['unknown_outcome', 'unavailable'])
+  })
+
+  test('the pauses of a test’s own hold wherever a work with files is repeated', async () => {
+    /* A tie read again, a last part sent again, a new session, a file the list does not show: 4.3 s each by default. */
+    const hidden: Way = (fetch) => {
+      const lossy = losing(1)(fetch)
+      return async (url, init) =>
+        url.includes('/v1.0/files?') ? new Response(null, { status: 204 }) : lossy(url, init)
+    }
+    const cases: [Way | undefined, TrapName | undefined, TrapOn, (files: Files) => Promise<unknown>][] = [
+      [undefined, 'accepted_202', 'PUT /api/v4/{card}/{id}/files', (files) => files.of('leads', 10).attach([OFFER])],
+      [undefined, 'unavailable', 'POST /upload/{session_token}', (files) => files.upload(FOUR, { file_name: 'a' })],
+      [undefined, 'unavailable', 'POST /v1.0/sessions', (files) => files.upload(TEN, { file_name: 'a' })],
+      [hidden, undefined, '*', (files) => files.upload(FOUR, { file_name: 'a' })],
+    ]
+    for (const [way, trap, on, work] of cases) {
+      const { server, amo } = await start(SHELF, { pausesMs: [0] }, way)
+      if (trap) server.trap(trap, { on })
+      const before = performance.now()
+      expect((await refusalOf(work(createFiles(amo)))).kind).toBe('unknown_outcome')
+      expect(performance.now() - before).toBeLessThan(1000)
+    }
   })
 
   test('a deadline that comes while the card is read again is heard at once', async () => {

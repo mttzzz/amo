@@ -7,7 +7,6 @@ import type { Page } from '../pages.ts'
 import { checked, checkId } from '../requests.ts'
 import type { EntityType } from '../shapes/common.ts'
 import { extra, softObject } from '../shapes/soft.ts'
-import { sleep } from '../time.ts'
 import type { Transport } from '../transport.ts'
 import { uuidShape } from './shapes.ts'
 
@@ -76,7 +75,6 @@ const MANY_FILES = 'GET /api/v4/files/links'
 const PAGE_LIMIT = 250
 /** amo refuses 201: «Too much files provided». */
 const LINKS_AT_ONCE = 200
-const PAUSES_MS = [300, 1000, 3000] as const
 
 const uuidList = z.array(uuidShape).readonly()
 
@@ -146,7 +144,7 @@ export function cardFiles(transport: Transport, entity: FilesOf, id: number): Ca
         throw new AmoError('unknown_outcome', { operation, faults: missing.map((path_) => ({ path: path_, code })) })
       }
       // oxlint-disable-next-line no-await-in-loop -- a pause between the readings
-      await sleep(PAUSES_MS[attempt - 1] ?? PAUSES_MS[2], transport.signal)
+      await transport.pauseAfter(attempt)
     }
   }
 

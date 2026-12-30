@@ -70,10 +70,10 @@ export interface PageAmo {
 }
 
 export function createPage(options: PageOptions = {}): PageAmo {
-  const { origin = globalThis.location.origin, writes = 'off', observe, ended, cache } = options
+  const { origin = globalThis.location.origin, writes = 'off', observe, ended, pausesMs, cache } = options
   const budget: Budget = options.budget ?? createBudget({ perSecond: 7 })
   const fetch = options.fetch ?? ((url: string, init: RequestInit) => globalThis.fetch(url, init))
-  const common = { origin, tokens: { get: () => '' }, isPage: true, budget, fetch, writes, observe, ended }
+  const common = { origin, tokens: { get: () => '' }, isPage: true, budget, fetch, writes, observe, ended, pausesMs }
   const way = (manners: CallOptions): Transport =>
     createTransport({ ...common, ...manners, attempts: manners.attempts ?? 4, priority: manners.priority ?? 'high' })
   const shared: Shared = { own: way({}), cache }

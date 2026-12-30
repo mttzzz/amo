@@ -44,6 +44,10 @@ export interface AmoOptions {
   observe?: (observation: Observation) => void
   /** Hears how every request has ended, its repeats included: what amo has said last of this account. */
   ended?: (ending: Ending) => void
+  /** The pauses before a request is repeated, in milliseconds: `[300, 1000, 3000]` by default, the last one holds for those
+   *  after it. **For tests**: `[0]` waits for nothing. Before a real amo shorter ones spend the attempts on one and the same
+   *  short silence. */
+  pausesMs?: readonly number[]
 }
 export interface CallOptions {
   /** How often a request may be tried, 4 by default. A write is repeated only when amo has surely not done it. */

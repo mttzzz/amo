@@ -105,7 +105,7 @@ const SCOPE = `${CHANNEL.id}_${ACCOUNT}`
 
 test('a 404 passes whatever its body, as many times as the manners allow', async () => {
   for (const body of ['', '<html>404 Not Found</html>', '{"detail":"not found"}']) {
-    const { amojo, asked } = await answering(() => new Response(body, { status: 404 }))
+    const { amojo, asked } = await answering(() => new Response(body, { status: 404 }), { pausesMs: [0] })
     await refusalOf(amojo.scope(SCOPE).send(message))
     expect(asked).toHaveLength(3)
   }
