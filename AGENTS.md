@@ -29,4 +29,6 @@ Code, comments, tests, fixtures, documents, `CHANGELOG.md` and commit messages s
 
 ## Release
 
-A tag `vX.Y.Z` with its section in `CHANGELOG.md`; projects take `github:mttzzz/amo#vX.Y.Z`. A commit is pushed at once, it rolls out nothing; a tag needs the owner's word. Since 1.0.0 what breaks a caller raises the first number, what is new the second, a cure the third; the first line under a version is for the robot: «Роботу: можно» or «Роботу: нельзя». When the second project has joined, the version robot of the shared stack raises it.
+A tag `vX.Y.Z` with its section in `CHANGELOG.md`; projects take `github:mttzzz/amo#vX.Y.Z`. A commit is pushed at once, it rolls out nothing; a tag needs the owner's word. Since 1.0.0 what breaks a caller raises the first number, what is new the second, a cure the third; the first line under a version is for the version robot, which raises every portal that has the library and rolls it out.
+
+- **«Роботу: можно» only when no caller changes anything and what is written to amo stays byte for byte what it was.** Whatever writes otherwise, repeats a request otherwise or fills a field it did not fill is «Роботу: нельзя — <why>» or «Роботу: можно, кроме тех, у кого `<name in the code>` — <why>», even when no type changes: the checks of a portal run on our test server and would not see it.
