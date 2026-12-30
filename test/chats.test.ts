@@ -143,13 +143,35 @@ test('the deadline of the caller in the pause after a 404 is told as his own rea
   expect(reason).toBe(mine)
 })
 
-test('the same msgid is not taken twice, a file of the seed is the same message once', async () => {
+test('a message sent again is the first one, also after its answer was lost; in another chat it is another', async () => {
   const { server, amojo } = await start()
   const { scope_id } = await amojo.connect({ account_id: ACCOUNT })
   const chats = amojo.scope(scope_id)
-  await chats.send(message)
-  expect((await refusalOf(chats.send(message))).kind).toBe('invalid')
-  expect(server.world.amojo.messages).toHaveLength(1)
+  server.trap('lost_answer', { on: 'POST /v2/origin/custom/{part}', times: 1 })
+  expect((await refusalOf(chats.send(message))).kind).toBe('unknown_outcome')
+  const first = server.world.amojo.messages[0]!.msgid
+  expect((await chats.send(message)).msgid).toBe(first)
+  /* An edit cannot be made so: the first text stays, and amo says nothing of it. */
+  expect((await chats.send({ ...message, message: { type: 'text', text: 'Another' } })).msgid).toBe(first)
+  expect(server.world.amojo.messages.map((one) => one.message.text)).toEqual(['Hello'])
+  expect((await chats.send({ ...message, conversation_id: 'c-2' })).msgid).not.toBe(first)
+  expect(server.world.amojo.messages).toHaveLength(2)
+})
+
+test('an old message stands in the history by its own moment', async () => {
+  const { server, amojo } = await start()
+  const { scope_id } = await amojo.connect({ account_id: ACCOUNT })
+  const chats = amojo.scope(scope_id)
+  const now = 1_800_000_000
+  for (const [msgid, timestamp] of [
+    ['b', now],
+    ['c', now + 5],
+    ['a', now - 10_800],
+  ] as const) {
+    await chats.send({ ...message, msgid, timestamp, silent: true })
+  }
+  const pages = await Array.fromAsync(chats.history(server.world.amojo.messages[0]!.chat_id))
+  expect(pages.flatMap(({ items }) => items.map((one) => one.message.client_id))).toEqual(['c', 'b', 'a'])
 })
 
 const stored = (count: number) => ({

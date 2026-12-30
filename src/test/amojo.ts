@@ -1,5 +1,6 @@
 // The chats of amo (amojo): requests signed by the secret of the channel of the seed. Its refusals are as amo's host has
-// shown them; what a connected channel does is as the reference tells it, not seen by ourselves.
+// shown them. Of what a connected channel does, new messages, their repeats and their order in the history are as a program
+// with a channel has measured them; the rest is as the reference tells it.
 
 import { createHash, createHmac, randomUUID } from 'node:crypto'
 import type { IncomingHttpHeaders } from 'node:http'
@@ -13,6 +14,18 @@ const refusal = (status: number, type: string, description: string): Reply => ({
   json: { status: 0, error_code: status, error_type: type, error_description: description },
 })
 const notFound = (type: string) => refusal(404, type, 'NOT_FOUND')
+/* The kind of the second is not told to us, its words are. */
+const unfit = (subCode: number, description: string): Reply => ({
+  status: 400,
+  type: 'application/json; charset=utf-8',
+  json: {
+    status: 0,
+    error_code: 400,
+    error_sub_code: subCode,
+    error_type: 'VALIDATION_ERROR',
+    error_description: description,
+  },
+})
 const badSignature = () => refusal(403, 'ORIGIN_INVALID_SIGNATURE', 'invalid signature')
 const ok = (json: unknown): Reply => ({ status: 200, type: 'application/json; charset=utf-8', json })
 const done: Reply = { status: 200 }
@@ -83,6 +96,8 @@ export function createChat(ctx: Ctx): Reply {
   return ok({ id, user: known })
 }
 
+const TYPES = new Set(['text', 'contact', 'file', 'video', 'picture', 'voice', 'audio', 'sticker', 'location'])
+
 export function postMessage(ctx: Ctx): Reply {
   const { event_type, payload } = bodyOf(ctx)
   if (!isObject(payload) || !isObject(payload.message)) return invalid()
@@ -94,16 +109,25 @@ export function postMessage(ctx: Ctx): Reply {
   }
   const { msgid, sender, receiver, conversation_id, conversation_ref_id } = payload
   const conversation = conversation_id ?? conversation_ref_id
-  if (
-    event_type !== 'new_message' ||
-    typeof msgid !== 'string' ||
-    !isObject(sender) ||
-    typeof conversation !== 'string'
-  )
-    return invalid()
+  if (event_type !== 'new_message' || typeof msgid !== 'string' || typeof conversation !== 'string') return invalid()
+  if (!TYPES.has(payload.message.type as string)) return unfit(202, 'invalid message type')
+  if (!isObject(sender)) return unfit(400, 'field sender is required')
   const scope = ctx.path.split('/')[4]!
-  /* amo's guide: the chats do not take two messages of one `msgid`. How it refuses the second has not been seen. */
-  if (ctx.world.amojo.messages.some((one) => one.scope === scope && one.ref_id === msgid)) return invalid()
+  const taken = (message: World['amojo']['messages'][number]) =>
+    ok({
+      new_message: {
+        conversation_id: conversation,
+        sender_id: sender.id,
+        receiver_id: isObject(receiver) ? receiver.id : null,
+        msgid: message.msgid,
+        ref_id: msgid,
+      },
+    })
+  /* One `msgid` in one conversation is one message: a repeat is answered with the first, whatever it says itself. */
+  const known = ctx.world.amojo.messages.find(
+    (one) => one.scope === scope && one.conversation_id === conversation && one.ref_id === msgid,
+  )
+  if (known) return taken(known)
   const chat = chatOf(ctx, conversation, isObject(receiver) ? receiver : sender, conversation_ref_id)
   const message = {
     scope,
@@ -119,15 +143,7 @@ export function postMessage(ctx: Ctx): Reply {
     silent: payload.silent === true,
   }
   ctx.world.amojo.messages.push(message)
-  return ok({
-    new_message: {
-      conversation_id: message.conversation_id,
-      sender_id: sender.id,
-      receiver_id: isObject(receiver) ? receiver.id : null,
-      msgid: message.msgid,
-      ref_id: msgid,
-    },
-  })
+  return taken(message)
 }
 
 export function typing(ctx: Ctx): Reply {
@@ -148,10 +164,16 @@ export function deliveryStatus(ctx: Ctx): Reply {
   return done
 }
 
-/** Newest first, 50 at most; by amo's id of the chat. */
+const momentOf = ({ timestamp, msec_timestamp }: { timestamp: number; msec_timestamp: number }): number =>
+  msec_timestamp ?? timestamp * 1000
+
+/** Newest first by their own moments, however late they were sent; 50 at most; by amo's id of the chat. */
 export function history(ctx: Ctx): Reply {
   const [scope, chatId] = ctx.params.map((param) => decodeURIComponent(param))
-  const found = ctx.world.amojo.messages.filter((one) => one.scope === scope && one.chat_id === chatId).toReversed()
+  const found = ctx.world.amojo.messages
+    .filter((one) => one.scope === scope && one.chat_id === chatId)
+    .toReversed()
+    .toSorted((a, b) => momentOf(b) - momentOf(a))
   const offset = Number(ctx.query.get('offset')) || 0
   const limit = Math.min(Number(ctx.query.get('limit')) || 50, 50)
   const messages = found.slice(offset, offset + limit).map((one) => ({
