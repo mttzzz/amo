@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+Роботу: можно.
+
+- **`/test`**: merged cards bring their completed tasks to the one that stays with their old `created_at` and `updated_at`, as amo does; only `task_added` and `task_result_added` tell of them. A program that reads tasks by the time of change alone now loses them in its tests too, not only in life.
+- `docs/walk.md`: a load with nothing to read gives no step, so no `done`. `docs/client.md`: whose `retryAfterMs` is.
+
 ## 1.0.0 (30.12.2026)
 
 Роботу: можно.

@@ -3179,7 +3179,9 @@ function busy({ server, clock }: Bench, random: () => number) {
       for (const one of kept.tasks) {
         lost(one)
         next += 1
-        world.tasks.set(next, { ...one, id: next, entity_id: survivor.id, updated_at: clock.now })
+        /* A completed one keeps its old time: no list by the time of change names it. */
+        const updated_at = one.is_completed ? one.updated_at : clock.now
+        world.tasks.set(next, { ...one, id: next, entity_id: survivor.id, updated_at })
         emit(world, 'task_added', { type: 'tasks', id: next }, clock.now)
       }
       for (const tie of world.links.filter((one) => one.entity_type === 'leads' && one.entity_id === taken.id)) {

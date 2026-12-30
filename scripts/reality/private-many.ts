@@ -179,8 +179,28 @@ export async function duplicates(stand: Stand): Promise<Json> {
   told['two after the undo'] = await contactNow(stand, two)
   told['undone twice'] = await refusal(own.duplicates.undo(receipt))
 
+  /* What the walk stands on: a completed task comes to the kept deal with its old times. */
+  const due = { complete_till: 1_900_000_000, entity_id: lost, entity_type: 'leads' as const }
+  const [open, closed] = await amo.tasks.createMany([
+    { ...due, text: 'LIB open' },
+    { ...due, text: 'LIB closed' },
+  ])
+  await amo.tasks.complete(closed!.id, 'LIB done')
+  const timesBefore = new Map(
+    [await amo.tasks.get(open!.id), await amo.tasks.get(closed!.id)].map((task) => [task?.text, task?.updated_at]),
+  )
+  await Bun.sleep(1100)
   const joined = await own.duplicates.merge('leads', [kept, lost], { prefer: { status: lost } })
   told['deals merged'] = await leadNow(stand, kept)
+  const copies: string[] = []
+  for await (const { items } of amo.tasks.pages({ entity_type: 'leads', entity_id: [kept] }))
+    for (const task of items) {
+      const isMoved = task.updated_at !== timesBefore.get(task.text)
+      copies.push(
+        `${task.text} done ${task.is_completed}, moved ${isMoved}, anew ${task.id !== open!.id && task.id !== closed!.id}`,
+      )
+    }
+  told['tasks of the merged deals'] = copies.toSorted()
   await own.duplicates.undo(joined)
   told['deals after the undo'] = [await leadNow(stand, kept), await leadNow(stand, lost)]
 

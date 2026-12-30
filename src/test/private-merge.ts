@@ -10,7 +10,7 @@ import { answer, at, listOf } from './private-reply.ts'
 import { htmlPage, type Ctx, type Reply } from './reply.ts'
 import type { Card, CustomField, CustomFieldValue, EntityType, FieldValue, Lead, Note, World } from './types.ts'
 import { zoneOffset } from './values.ts'
-import { addLink, CLOSED_STATUSES, emit, exists, linksOf, type Ref } from './world.ts'
+import { addLink, CLOSED_STATUSES, emit, exists, linksOf, nextId, type Ref } from './world.ts'
 
 const live = (world: World, type: EntityType): Card[] => [...world[type].values()].filter((card) => !card.is_deleted)
 
@@ -344,15 +344,25 @@ function join(ctx: Ctx, type: EntityType, ids: number[], form: unknown): void {
     emit(world, 'common_note_deleted', { type, id: note.entity_id }, now, { after: [{ note: { id: note.id } }] })
   }
   for (const tie of world.drive.ties) if (tie.entity === type && ids.includes(tie.entity_id)) tie.entity_id = survivor
-  /* A copy: the loop adds to the map it walks. */
+  /* The one who merges is named by the events of what goes; what is made anew has no author. A completed task keeps its old
+     times, and no `task_completed` tells of the copy: only its result, by whoever completed the task.
+     A copy of the list: the loop adds to the map it walks. */
+  const by = world.account.current_user_id
   for (const task of Array.from(world.tasks.values())) {
     if (!mine(task as never) || task.entity_id === survivor) continue
     world.tasks.delete(task.id)
     world.lastId += 1
     before.made.push(world.lastId)
-    world.tasks.set(world.lastId, { ...task, id: world.lastId, entity_id: survivor, updated_at: now })
-    emit(world, 'task_added', { type: 'tasks', id: world.lastId }, now)
-    emit(world, 'task_deleted', { type: 'tasks', id: task.id }, now)
+    const copy = { type: 'tasks', id: world.lastId } as const
+    const updated_at = task.is_completed ? task.updated_at : now
+    world.tasks.set(copy.id, { ...task, id: copy.id, entity_id: survivor, updated_at })
+    emit(world, 'task_added', copy, now)
+    if (!Array.isArray(task.result)) {
+      const completed = world.events.findLast((one) => one.type === 'task_completed' && one.entity_id === task.id)
+      const note = { id: nextId(world, world.notes), text: task.result.text }
+      emit(world, 'task_result_added', copy, now, { after: [{ note }], by: completed?.created_by ?? task.updated_by })
+    }
+    emit(world, 'task_deleted', { type: 'tasks', id: task.id }, now, { by })
   }
   const keyOf = (link: World['links'][number]) =>
     `${link.entity_type}:${link.entity_id}:${link.to_entity_type}:${link.to_entity_id}`
@@ -370,7 +380,7 @@ function join(ctx: Ctx, type: EntityType, ids: number[], form: unknown): void {
     gone.is_deleted = true
     emit(world, `${singular(type)}_deleted`, { type, id: gone.id }, now)
   }
-  emit(world, 'entity_merged', { type, id: survivor }, now)
+  emit(world, 'entity_merged', { type, id: survivor }, now, { by })
 }
 
 export function mergeSave(ctx: Ctx): Reply {

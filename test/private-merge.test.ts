@@ -149,6 +149,40 @@ test('contacts merge into the first and nothing is lost: values, tags, company, 
   ])
 })
 
+test('a completed task is copied with its old times, and only its result tells who completed it', async () => {
+  const old = { entity_type: 'leads' as const, entity_id: 11, created_at: 1_700_000_000, updated_at: 1_700_000_500 }
+  const { server, own } = await start({
+    ...SEED,
+    now: () => 1_800_000_900,
+    tasks: [
+      { ...old, id: 41, text: 'open' },
+      { ...old, id: 42, text: 'told', is_completed: true, result: { text: 'done' }, updated_by: 2 },
+      { ...old, id: 43, text: 'silent', is_completed: true },
+    ],
+  })
+  await own.duplicates.merge('leads', [10, 11])
+  const copies = [...server.world.tasks.values()]
+  expect(copies.map((task) => [task.text, task.entity_id, task.created_at, task.updated_at])).toEqual([
+    ['open', 10, old.created_at, 1_800_000_900],
+    ['told', 10, old.created_at, old.updated_at],
+    ['silent', 10, old.created_at, old.updated_at],
+  ])
+  const textOf = new Map(copies.map((task) => [task.id, task.text]))
+  const told = server.world.events
+    .filter(({ type }) => /^(?:task_|entity_merged)/u.test(type))
+    .map((one) => `${one.type} ${textOf.get(one.entity_id) ?? one.entity_id} by ${one.created_by}`)
+  expect(told.toSorted()).toEqual([
+    'entity_merged 10 by 1',
+    'task_added open by 0',
+    'task_added silent by 0',
+    'task_added told by 0',
+    'task_deleted 41 by 1',
+    'task_deleted 42 by 1',
+    'task_deleted 43 by 1',
+    'task_result_added told by 2',
+  ])
+})
+
 test('deals keep their products, the reason of loss and the price the first one lacked', async () => {
   const { server, own } = await start(SEED)
   await own.duplicates.merge('leads', [10, 11], { prefer: { status: 11 } })
