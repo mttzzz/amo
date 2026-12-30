@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 
-import type { AmoOptions, Cache, Cached, Lead, Page } from '../src/index.ts'
+import type { AmoOptions, Cache, Cached, Lead, ListOptions, Page } from '../src/index.ts'
 import { type AmoServer, type Seed, startAmo } from '../src/test/index.ts'
 import { clientOf, json, refusalOf } from './support.ts'
 
@@ -478,6 +478,45 @@ for (const isPaid of [true, false]) {
     expect(await idsOf(newest)).toEqual([11, 12])
   })
 }
+
+test('clients found by words come in the order asked, though amo cuts its pages by age', async () => {
+  const contacts = [30, 10, 40, 20].map((late, index) => ({
+    id: index + 1,
+    name: `Ann ${index}`,
+    updated_at: AT + late,
+  }))
+  const { server, amo } = await start({ contacts, companies: contacts, leads: contacts })
+  const asked = async (path: string) => {
+    const answer = await server.fetch(`https://example.com/api/v4/${path}`, {
+      headers: { authorization: 'Bearer key' },
+    })
+    const { _embedded: held }: { _embedded: Record<string, { id: number }[]> } = JSON.parse(await answer.text())
+    return Object.values(held)[0]?.map(({ id }) => id)
+  }
+  /* What amo does: with no order by the change; a search of clients in pages by age, a list or a search of deals not. */
+  expect(await asked('contacts')).toEqual([2, 4, 1, 3])
+  expect(await asked('contacts?query=Ann&limit=2')).toEqual([2, 1])
+  expect(await asked('contacts?query=Ann&limit=2&order[id]=desc')).toEqual([2, 1])
+  expect(await asked('contacts?limit=2')).toEqual([2, 4])
+  expect(await asked('leads?query=Ann&limit=2')).toEqual([2, 4])
+
+  const lists: ((options: ListOptions) => AsyncIterable<Page<Pick<Lead, 'id'>>>)[] = [
+    (options) => amo.contacts.pages(options),
+    (options) => amo.companies.pages(options),
+    (options) => amo.leads.pages(options),
+  ]
+  for (const list of lists) {
+    const pages: number[][] = []
+    const query = 'Ann'
+    for await (const { items } of list({ query, order: 'updated_at', limit: 2 })) pages.push(items.map(({ id }) => id))
+    expect(pages).toEqual([
+      [2, 4],
+      [1, 3],
+    ])
+    expect(await idsOf(list({ query, direction: 'desc', limit: 3 }))).toEqual([4, 3, 2, 1])
+    expect(await idsOf(list({ query, limit: 3 }))).toEqual([1, 2, 3, 4])
+  }
+})
 
 test('the paid filter takes a second to spare, and only a missing package sends to the page', async () => {
   const { server, amo } = await start({ ...TWO, account: { is_api_filter_enabled: true } })

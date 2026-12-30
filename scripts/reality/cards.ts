@@ -451,6 +451,30 @@ async function tags({ side, say, note }: World): Promise<void> {
   }
 }
 
+/** In what order cards come, and how a search is cut into pages. */
+async function orders({ side, note }: World): Promise<void> {
+  for (const type of ['leads', 'contacts', 'companies'] as const) {
+    const ids: number[] = []
+    for (let place = 1; place <= 4; place += 1)
+      ids.push(...idsOf(await side.ask('POST', `/api/v4/${type}`, [{ name: `LIB order ${place}` }]), type))
+    for (const place of [2, 0]) {
+      await Bun.sleep(1100)
+      await side.ask('PATCH', `/api/v4/${type}/${ids[place]}`, { name: `LIB order ${place + 1} changed` })
+    }
+    /* The words of a card just changed are found a moment later. */
+    await Bun.sleep(3000)
+    const named = ids.map((id) => `filter[id][]=${id}`).join('&')
+    for (const asked of [named, 'query=LIB%20order'])
+      for (const order of ['', '&order[id]=desc', '&order[updated_at]=asc'])
+        for (const limit of [4, 2]) {
+          const { body } = await side.ask('GET', `/api/v4/${type}?${asked}${order}&limit=${limit}`)
+          note(`${type} by ${asked === named ? 'ids' : 'words'}${order}, ${limit} a page`, {
+            order: body?._embedded?.[type]?.map((card: Json) => ids.indexOf(card.id) + 1),
+          })
+        }
+  }
+}
+
 /** The bin. */
 async function bin({ side, note, who }: World): Promise<void> {
   const reply = await side.ask('POST', '/api/v4/leads', [{ name: 'LIB gone' }])
@@ -475,6 +499,7 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   await ties(world)
   await tags(world)
   await bin(world)
+  await orders(world)
 }
 
 async function idsInPages(pages: AsyncIterable<Page<Lead>>): Promise<string[]> {

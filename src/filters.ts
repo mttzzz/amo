@@ -56,7 +56,8 @@ export interface ListOptions {
   closestTask?: TimeRange
   fields?: FieldQueries
   /** `id` by default: by `updated_at` a card changed meanwhile moves to another page. In either order a deletion shifts
-   *  the rest by one, and a card at the border of two pages may be missed. amo orders only deals by `created_at`. */
+   *  the rest by one, and a card at the border of two pages may be missed. amo orders only deals by `created_at`. A
+   *  search (`query`) of contacts or companies in another order than from the oldest reads all it finds first. */
   order?: 'id' | 'updated_at'
   direction?: 'asc' | 'desc'
   /** 250 by default, amo gives no more. */
@@ -510,6 +511,25 @@ export interface CardList<T> {
   query: Query
 }
 
+/** All that the pages hold, in the order asked: made here where amo cannot make it. */
+async function* inOrder<T extends Filterable>(
+  pages: AsyncIterable<Page<T>>,
+  { order = 'id', direction, limit = AT_ONCE }: z.infer<typeof leadListOptions>,
+): AsyncGenerator<Page<T>, void, void> {
+  const items: T[] = []
+  const rejected: unknown[] = []
+  for await (const page of pages) {
+    items.push(...page.items)
+    rejected.push(...page.rejected)
+  }
+  const sign = direction === 'desc' ? -1 : 1
+  items.sort((a, b) => (a[order] - b[order] || a.id - b.id) * sign)
+  const size = Math.min(limit, AT_ONCE)
+  for (let from = 0; from < Math.max(items.length, rejected.length > 0 ? 1 : 0); from += size) {
+    yield { items: items.slice(from, from + size), rejected: from === 0 ? rejected : [] }
+  }
+}
+
 /** The pages of a list of cards as filtered by `options`, which are in the shape of `listOptions` or `leadListOptions`. */
 export async function* cardPages<T extends Filterable>(
   transport: Transport,
@@ -518,6 +538,14 @@ export async function* cardPages<T extends Filterable>(
   options: z.infer<typeof leadListOptions>,
 ): AsyncGenerator<Page<T>, void, void> {
   const { operation, type, shape } = list
+  /* The pages of a search among contacts or companies go from the oldest whatever order is asked, which amo then keeps
+     inside a page only. */
+  const isFromOldest = (options.order ?? 'id') === 'id' && options.direction !== 'desc'
+  if (options.query !== undefined && type !== 'leads' && !isFromOldest) {
+    const found = { ...options, order: undefined, direction: undefined, limit: undefined }
+    yield* inOrder(cardPages(transport, directory, list, found), options)
+    return
+  }
   const { query, checks } = official(operation, options)
   const fields = await fieldFilters(directory, type, operation, options.fields ?? {})
   if (fields.some(isEmpty)) return
@@ -575,22 +603,7 @@ export async function* cardPages<T extends Filterable>(
       }
     }
   }
-  const order = options.order ?? 'id'
-  if (order === 'id') {
-    yield* read()
-    return
-  }
-
   /* The named cards come 250 a request, so any other order than by id is ours to make, of all of them. */
-  const items: T[] = []
-  const rejected: unknown[] = []
-  for await (const page of read()) {
-    items.push(...page.items)
-    rejected.push(...page.rejected)
-  }
-  items.sort((a, b) => (a[order] - b[order] || a.id - b.id) * sign)
-  const limit = Math.min(options.limit ?? AT_ONCE, AT_ONCE)
-  for (let from = 0; from < Math.max(items.length, rejected.length > 0 ? 1 : 0); from += limit) {
-    yield { items: items.slice(from, from + limit), rejected: from === 0 ? rejected : [] }
-  }
+  if ((options.order ?? 'id') === 'id') yield* read()
+  else yield* inOrder(read(), options)
 }

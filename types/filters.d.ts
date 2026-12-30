@@ -42,7 +42,8 @@ export interface ListOptions {
   closestTask?: TimeRange
   fields?: FieldQueries
   /** `id` by default: by `updated_at` a card changed meanwhile moves to another page. In either order a deletion shifts
-   *  the rest by one, and a card at the border of two pages may be missed. amo orders only deals by `created_at`. */
+   *  the rest by one, and a card at the border of two pages may be missed. amo orders only deals by `created_at`. A
+   *  search (`query`) of contacts or companies in another order than from the oldest reads all it finds first. */
   order?: 'id' | 'updated_at'
   direction?: 'asc' | 'desc'
   /** 250 by default, amo gives no more. */

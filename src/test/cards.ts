@@ -217,6 +217,9 @@ export function listCards(ctx: Ctx): Reply {
       updated_at: (card) => card.updated_at,
       ...(type === 'leads' ? { created_at: (card: Card) => card.created_at } : {}),
     },
+    // Not asked in any order cards come by their last change, the oldest first.
+    natural: (a, b) => a.updated_at - b.updated_at || a.id - b.id,
+    isCutById: query !== '' && type !== 'leads',
     params: ['with', 'query'],
   })
 }

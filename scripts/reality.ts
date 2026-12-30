@@ -1,4 +1,4 @@
-import { createAmo, createBudget } from '../src/index.ts'
+import { type Amo, createAmo, createBudget } from '../src/index.ts'
 import { createPrivate } from '../src/private/index.ts'
 import { startAmo } from '../src/test/index.ts'
 import { comparable, differences, type Section, type Side, sideOf } from './reality/side.ts'
@@ -58,6 +58,14 @@ async function cardsIn(real: Side): Promise<Record<(typeof CARDS)[number], numbe
   return found
 }
 
+/** The deals among the incoming requests, which no list of deals names. */
+async function incomingIn(amo: Amo): Promise<number[]> {
+  const found: number[] = []
+  for await (const { items } of amo.unsorted.pages())
+    found.push(...items.flatMap(({ _embedded }) => (_embedded.leads ?? []).map(({ id }) => id)))
+  return found
+}
+
 const told = new AbortController()
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => told.abort(new Error(`${signal}: told to end`)))
@@ -72,6 +80,8 @@ async function askAmo(at: string, section: Section): Promise<Map<string, any>> {
   for (const [what, ids] of Object.entries(await cardsIn(real))) {
     if (ids.length > 0) throw new Error(`the account already holds ${what}: this script is for an empty one`)
   }
+  /* Somebody else's may stay among them. */
+  const before = new Set(await incomingIn(amo))
   try {
     await section.prepare?.(real)
     return await collect(real, section, amo.with({ signal: told.signal }))
@@ -81,6 +91,8 @@ async function askAmo(at: string, section: Section): Promise<Map<string, any>> {
     for (const [what, ids] of Object.entries(await cardsIn(real))) {
       await remove(what as (typeof CARDS)[number], ids)
     }
+    const incoming = (await incomingIn(amo)).filter((id) => !before.has(id))
+    if (incoming.length > 0) await remove('leads', incoming)
     await section.cleanUp?.(real, amo)
   }
 }

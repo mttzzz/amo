@@ -128,6 +128,8 @@ export interface ListSpec<T> {
   orders?: Record<string, (item: T) => number>
   /** Without `order`; by id when not told. */
   natural?: (a: T, b: T) => number
+  /** The pages are cut by id, and the order holds only inside each of them. */
+  isCutById?: boolean
   /** Parameters the address reads by itself. */
   params?: string[]
   max?: number
@@ -164,7 +166,7 @@ export function list<T>(ctx: Ctx, spec: ListSpec<T>): Reply {
     const [left, right] = [id(a), id(b)]
     return typeof left === 'number' && typeof right === 'number' ? left - right : String(left).localeCompare(`${right}`)
   }
-  items = items.toSorted((a, b) => {
+  const inOrder = (a: T, b: T): number => {
     for (const { of, sign } of sorts) {
       const difference = of(a) - of(b)
       if (difference !== 0) return difference * sign
@@ -172,7 +174,8 @@ export function list<T>(ctx: Ctx, spec: ListSpec<T>): Reply {
     // Inside one second amo has no order at all: here it is scattered, the same every time.
     if (sorts[0]?.name === 'updated_at') return scatter(`order ${id(a)}`) - scatter(`order ${id(b)}`)
     return sorts.length === 0 && spec.natural ? spec.natural(a, b) : byId(a, b)
-  })
+  }
+  items = items.toSorted(spec.isCutById ? byId : inOrder)
 
   const positive = (name: string, otherwise: number) => {
     const raw = ctx.query.get(name)
@@ -181,7 +184,8 @@ export function list<T>(ctx: Ctx, spec: ListSpec<T>): Reply {
   }
   const limit = Math.min(positive('limit', max), max)
   const page = ctx.firstPage ? 1 : positive('page', 1)
-  const slice = items.slice((page - 1) * limit, page * limit)
+  const cut = items.slice((page - 1) * limit, page * limit)
+  const slice = spec.isCutById ? cut.toSorted(inOrder) : cut
   if (slice.length === 0) return NO_CONTENT
 
   const href = (number: number) => {
