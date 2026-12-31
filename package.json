@@ -1,6 +1,6 @@
 {
   "name": "@mttzzz/amo",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "A TypeScript client for amoCRM and Kommo, with a test server that misbehaves the way amo does",
   "license": "MIT",
   "repository": {
