@@ -167,17 +167,30 @@ function changed(ctx: Ctx, type: 'entity_linked' | 'entity_unlinked', source: Re
   }
 }
 
-/* A tie with an element of a list, unlike one between cards, moves the card's `updated_at`. The card's event names the
-   element with `type: false`, the element's own event names the card. */
-function changedElement(ctx: Ctx, type: 'entity_linked' | 'entity_unlinked', source: Ref, element: number): void {
+/* The card's event names the element with `type: false`, the element's own event names the card. */
+function tellElement(ctx: Ctx, type: 'entity_linked' | 'entity_unlinked', source: Ref, element: number): void {
   const tell = (entity: Parameters<typeof emit>[2], other: { type: string | false; id: number }) => {
     const values = [{ link: { entity: other } }]
     emit(ctx.world, type, entity, ctx.now, type === 'entity_linked' ? { after: values } : { before: values })
   }
   tell(source, { type: false, id: element })
   tell({ type: 'catalog_elements', id: element }, { type: ONE[source.type].toLowerCase(), id: source.id })
+}
+
+/* A tie with an element of a list, unlike one between cards, moves the card's `updated_at`. */
+function changedElement(ctx: Ctx, type: 'entity_linked' | 'entity_unlinked', source: Ref, element: number): void {
+  tellElement(ctx, type, source, element)
   const card = ctx.world[source.type].get(source.id)
   if (card) card.updated_at = ctx.now
+}
+
+/** Takes an element away, by itself or with its list. Its ties go, which only their events tell: no `updated_at` moves. */
+export function dropElement(ctx: Ctx, id: number): void {
+  const { world } = ctx
+  for (const { entity_type, entity_id, element_id } of world.elementLinks)
+    if (element_id === id) tellElement(ctx, 'entity_unlinked', { type: entity_type, id: entity_id }, id)
+  world.elementLinks = world.elementLinks.filter((one) => one.element_id !== id)
+  world.catalogElements.delete(id)
 }
 
 /** Ties one thing, and tells how amo shows it in the answer; `undefined`: amo cannot, and says so of the whole. */

@@ -1,6 +1,6 @@
 import { type Amo, type Event, noteParams, type NoteInput, type Page } from '../../src/index.ts'
 import { createPrivate } from '../../src/private/index.ts'
-import { first, type Json, refusal, type Section, type Side, type Tell } from './side.ts'
+import { fieldTypes, first, type Json, refusal, type Section, type Side, summaries, type Tell } from './side.ts'
 
 /* WHAT HAPPENS TO CARDS: notes of every type, tasks, calls, the window of a call, and the events all of it makes. */
 
@@ -51,25 +51,6 @@ function why(body: Json): unknown {
 }
 
 const rows = (reply: { body: Json }, key: string): Json[] => reply.body?._embedded?.[key] ?? []
-
-/** The types of the events of a field carry its id: named as other ids are. */
-const fieldTypes = (text: string, names: Map<number, string>) =>
-  text.replaceAll(/custom_field_(?<id>\d+)_/gu, (word, id) => `custom_field_${names.get(Number(id)) ?? id}_`)
-
-/** Events without their ids and times, in one order: within a second amo has none. */
-function summaries(events: Json[], names: Map<number, string>): unknown[] {
-  const values = (list: Json[]) =>
-    list.map((one) => (one.task_deadline ? { task_deadline: { timestamp: '<moment>' } } : one))
-  return events
-    .map((one) => [
-      fieldTypes(one.type, names),
-      one.entity_type,
-      one.created_by === 0 ? 'robot' : 'person',
-      values(one.value_after),
-      values(one.value_before),
-    ])
-    .toSorted((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
-}
 
 async function talk(side: Side, tell: Tell): Promise<void> {
   const { ask, name } = side

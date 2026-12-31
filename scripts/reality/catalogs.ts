@@ -1,6 +1,6 @@
 import { type Amo, fieldValue } from '../../src/index.ts'
 import { createPrivate } from '../../src/private/index.ts'
-import { first, type Json, refusal, type Section, type Side, type Tell } from './side.ts'
+import { first, type Json, refusal, type Section, type Side, summaries, type Tell, until } from './side.ts'
 
 /* LISTS AND THEIR ELEMENTS. The account has the system lists already (buyers were once switched on in it): the script adds
    a list of its own, fields of every kind to it, and elements to the system lists, and takes all of it away. */
@@ -263,6 +263,33 @@ async function talk(side: Side, tell: Tell): Promise<void> {
   await say('the quantity afterwards', 'GET', `${deal}/links`)
   await judge('untied', 'POST', `${deal}/unlink`, tie({ catalog_id: list }))
   await say('no ties', 'GET', `${deal}/links`)
+
+  /* Its events: asked for by the list, told as those of an element. */
+  const third = name('<third>', first(await ask('GET', `${elements}?filter[name]=lib+third`), 'elements')?.id)
+  await ask('PATCH', `${elements}/${third}`, {
+    name: 'LIB third more',
+    custom_fields_values: [one('text', 'a & b'), one('select', 'Green'), one('price', '12.5')],
+  })
+  await ask('POST', `${deal}/link`, [
+    { to_entity_id: third, to_entity_type: 'catalog_elements', metadata: { catalog_id: list, quantity: 1 } },
+  ])
+  const eventsOf = async (what: string, query: string, count: number) => {
+    const again = () => ask('GET', `/api/v4/events?${query}`)
+    const reply = await until(what, again, ({ body }) => (body?._embedded?.events.length ?? 0) >= count)
+    const events: Json[] = reply.body?._embedded?.events ?? []
+    const [entity] = events.map((event) => event._embedded.entity)
+    tell(what, { ...reply, body: reply.body?.errors ?? { entity, events: summaries(events, side.names) } })
+  }
+  const byId = `filter[entity_id][]=${third}`
+  await eventsOf('events of an element', `filter[entity][]=catalog_${list}&${byId}`, 5)
+  await eventsOf('with names', `filter[entity]=catalog_${list}&${byId}&with=catalog_name,catalog_element_name`, 5)
+  await eventsOf('of its deal and its list', `filter[entity][]=lead&filter[entity][]=catalog_${products}&${byId}`, 0)
+  await eventsOf('of an element by another list', `filter[entity]=catalog_${products}&${byId}`, 0)
+  await eventsOf('of a list that is not', 'filter[entity]=catalog_1', 0)
+  await eventsOf('of any element', 'filter[entity]=catalog_element', 0)
+  const removal = new URLSearchParams({ 'request[catalog_elements][delete][]': String(third) })
+  await ask('POST', '/ajax/v1/catalog_elements/set', removal)
+  await eventsOf('events of a removed element', `filter[entity]=catalog_${list}&${byId}`, 6)
 
   /* The ties of a card are one page, however many. */
   const crowd = await ask(

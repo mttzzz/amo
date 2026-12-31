@@ -320,7 +320,9 @@ export function emit(
   /** `by`: whom the event names as its author; nobody for what a key writes of its own. */
   values: { after?: unknown[]; before?: unknown[]; by?: number } = {},
 ): void {
+  const element = entity.type === 'catalog_elements' ? world.catalogElements.get(entity.id) : undefined
   world.events.push({
+    ...(element && { catalog_id: element.catalog_id }),
     id: `01${String(world.events.length + 1).padStart(24, '0')}`,
     type,
     entity_id: entity.id,

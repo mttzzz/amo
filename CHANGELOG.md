@@ -5,6 +5,8 @@
 Роботу: можно.
 
 - **`/test`**: merged cards bring their completed tasks to the one that stays with their old `created_at` and `updated_at`, as amo does; only `task_added` and `task_result_added` tell of them. A program that reads tasks by the time of change alone now loses them in its tests too, not only in life.
+- **`events.pages({ entity: ['catalog_30'] })`** gives the events of the elements of a list. It ended with `filter_ignored`, although amo had filtered rightly; asked for beside deals or contacts, the elements were left out without a word. An event of an element names its list: `_embedded.entity.catalog_id`, `catalog_name` with `with`.
+- **`/test`** tells of a changed element (name, fields), and of the ties that go with a removed one.
 - **`createAmo({ pausesMs: [0] })`**, for tests: what is repeated after 0.3, 1 and 3 seconds is repeated at once; `createPage` and `createAmojo` take it too. Without it nothing has changed.
 - `docs/walk.md`: a load with nothing to read gives no step, so no `done`. `docs/client.md`: whose `retryAfterMs` is.
 

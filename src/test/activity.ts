@@ -981,6 +981,9 @@ const ENTITY_WORDS: Record<string, string> = {
   talk: 'talk',
 }
 
+/** Of `catalog_{id}`, the word an element is asked for by: which list. */
+const listOf = (word: string): number => (word.startsWith('catalog_') ? Number(word.slice('catalog_'.length)) : NaN)
+
 /** The types whose values the filter by exact value compares. */
 const VALUED = new Set([
   'sale_field_changed',
@@ -1021,7 +1024,7 @@ function eventRefusal(ctx: Ctx): Reply | undefined {
     const detail = 'If you use custom_field_value_changed with field id, no other types can be passed.'
     return conflict({ key: 'type', value: types.join(), detail })
   }
-  const entity = entities.find((one) => !Object.hasOwn(ENTITY_WORDS, one))
+  const entity = entities.find((one) => !Object.hasOwn(ENTITY_WORDS, one) && !world.catalogs.has(listOf(one)))
   if (entity !== undefined) return invalid({ key: 'entity', value: entity })
   if (has('filter[entity_id]')) {
     if (entities.length === 0) return required({ key: 'entity', value: null })
@@ -1136,7 +1139,9 @@ function aloneIn(events: readonly AmoEvent[]): Set<string> {
 }
 
 const eventFilters = (ctx: Ctx): Record<string, Filter<AmoEvent>> => {
-  const byEntity = strings<AmoEvent>((event) => event.entity_type)
+  const byEntity = strings<AmoEvent>((event) =>
+    event.entity_type === 'catalog_element' ? `catalog_${event.catalog_id}` : event.entity_type,
+  )
   return {
     /* By a list in brackets amo does not filter at all. */
     id: (parts) => {
@@ -1151,7 +1156,7 @@ const eventFilters = (ctx: Ctx): Record<string, Filter<AmoEvent>> => {
     },
     entity: (parts) => {
       const words = parts.flatMap((part) =>
-        part.value.split(',').map((value) => ({ ...part, value: ENTITY_WORDS[value]! })),
+        part.value.split(',').map((value) => ({ ...part, value: ENTITY_WORDS[value] ?? value })),
       )
       const byWord = byEntity(words)
       // A message of a chat is found by its contact too, though the event names the deal. Not seen by ourselves.
@@ -1200,15 +1205,24 @@ const WITHS = new Set([
 
 function eventView(ctx: Ctx, event: AmoEvent, asked: Set<string>) {
   const { world } = ctx
-  const element = event.entity_type === 'catalog_element' ? world.catalogElements.get(event.entity_id) : undefined
-  const type = element
-    ? `catalogs/${element.catalog_id}/elements`
-    : `${event.entity_type}s`.replace('companys', 'companies')
-  const collection = element || type === 'tasks' ? undefined : world[type as EntityType]
+  const { catalog_id } = event
+  const type = catalog_id ? `catalogs/${catalog_id}/elements` : `${event.entity_type}s`.replace('companys', 'companies')
+  const collection = catalog_id
+    ? world.catalogElements
+    : type === 'tasks'
+      ? undefined
+      : (world[type as EntityType] as Map<number, Card>)
   const card = collection?.get(event.entity_id)
-  const named = asked.has(`${event.entity_type}_name`) ? { name: card?.name ?? '' } : {}
+  const named = {
+    ...(asked.has(`${event.entity_type}_name`) && { name: card?.name ?? '' }),
+    /* The list of an element is always told, and is the only place that tells it. */
+    ...(catalog_id && { catalog_id }),
+    ...(catalog_id && asked.has('catalog_name') && { catalog_name: world.catalogs.get(catalog_id)?.name ?? '' }),
+  }
   const flags =
-    event.entity_type === 'contact' || event.entity_type === 'company' ? { is_deleted: card?.is_deleted ?? false } : {}
+    card && 'is_deleted' in card && (event.entity_type === 'contact' || event.entity_type === 'company')
+      ? { is_deleted: card.is_deleted }
+      : {}
   /* The text of a note comes only when asked, escaped for those of an ordinary note, a key action and a task result. */
   const escapes = ['common_note_added', 'key_action_completed', 'task_result_added'].includes(event.type)
   const texts = (values: unknown[]) =>
@@ -1219,7 +1233,7 @@ function eventView(ctx: Ctx, event: AmoEvent, asked: Set<string>) {
       if (!asked.has('note') || typeof text !== 'string') return { note }
       return { note: { ...note, text: escapes ? escaped(text) : text } }
     })
-  const { linked_talk_contact_id, ...told } = event
+  const { linked_talk_contact_id, catalog_id: _list, ...told } = event
   return {
     ...told,
     value_after: texts(event.value_after),

@@ -86,6 +86,25 @@ export async function until<T>(what: string, read: () => Promise<T>, isThere: (v
   }
 }
 
+/** The types of the events of a field carry its id: named as other ids are. */
+export const fieldTypes = (text: string, names: Map<number, string>) =>
+  text.replaceAll(/custom_field_(?<id>\d+)_/gu, (word, id) => `custom_field_${names.get(Number(id)) ?? id}_`)
+
+/** Events without their ids and times, in one order: within a second amo has none. */
+export function summaries(events: Json[], names: Map<number, string>): unknown[] {
+  const values = (list: Json[]) =>
+    list.map((one) => (one.task_deadline ? { task_deadline: { timestamp: '<moment>' } } : one))
+  return events
+    .map((one) => [
+      fieldTypes(one.type, names),
+      one.entity_type,
+      one.created_by === 0 ? 'robot' : 'person',
+      values(one.value_after),
+      values(one.value_before),
+    ])
+    .toSorted((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))
+}
+
 /** What must be the same on both sides: ids by their names, moments and links left out. */
 export function comparable({ names }: Side, value: any, name = ''): any {
   if (Array.isArray(value)) return value.map((item) => comparable({ names } as Side, item, name))

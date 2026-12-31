@@ -556,6 +556,8 @@ export interface AmoEvent {
   value_after: unknown[]
   value_before: unknown[]
   account_id: number
+  /** Of an event of an element: its list. */
+  catalog_id?: number
   /** Of a chat message whose event names the deal of the talk: the contact. */
   linked_talk_contact_id?: number
 }

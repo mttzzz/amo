@@ -62,6 +62,9 @@ const linked = softObject({
   /** Only when asked by `with`. */
   name: extra(z.string().nullable()),
   is_deleted: extra(z.boolean()),
+  /** Of an element: its list, and with `with: ['catalog_name']` the name of the list. */
+  catalog_id: id.optional(),
+  catalog_name: extra(z.string().nullable()),
   /** Of a chat message: whose it is, when the event names the deal or the buyer. */
   linked_talk_contact_id: id.optional(),
   /** Of a contact that lies among the incoming requests, or a deal that does. */
@@ -73,7 +76,8 @@ const rawEvent = softObject({
   id: z.string().min(1),
   type: z.string(),
   entity_id: id,
-  /** In the singular: `lead`, `contact`, `company`, `customer`, `task`, `talk`, `catalog_{id}`. */
+  /** In the singular: `lead`, `contact`, `company`, `customer`, `task`, `talk`; `catalog_element` for an element of any list,
+   *  though it is asked for as `catalog_{id}`: which list it is stands in `_embedded.entity.catalog_id`. */
   entity_type: z.string(),
   /** 0: a robot, which is also what an integration's key writes as. */
   created_by: z.int(),
@@ -243,19 +247,22 @@ function check({ id: ids, entity, entity_id, value_before, value_after }: EventO
   if (authors && authors.length > AT_ONCE) refuse('created_by', 'too_many', AT_ONCE)
 }
 
-/* A chat message is filtered by the contact and may name the deal or the buyer of the talk, the contact standing beside.
-   Not seen by ourselves. */
-const sameEntity = (event: Event, entity: readonly EventEntity[]) =>
-  entity.some((one) => one === event.entity_type) ||
-  (entity.includes('contact') && event.type.endsWith('_chat_message'))
-
-const talkContact = (event: Event): number | undefined => {
+const besides = (event: Event) => {
   const card = event._embedded?.entity
-  return card && !Array.isArray(card) ? card.linked_talk_contact_id : undefined
+  return card && !Array.isArray(card) ? card : undefined
 }
 
+/* An element is asked for by its list and comes back as `catalog_element`, the list standing beside. A chat message is
+   filtered by the contact and may name the deal or the buyer of the talk, the contact standing beside (not seen by
+   ourselves). */
+const sameEntity = (event: Event, entity: readonly EventEntity[]) =>
+  entity.some((one) => one === event.entity_type) ||
+  (event.entity_type === 'catalog_element' && entity.includes(`catalog_${besides(event)?.catalog_id ?? 0}`)) ||
+  (entity.includes('contact') && event.type.endsWith('_chat_message'))
+
 const sameCard = (event: Event, ids: readonly number[], entity: readonly EventEntity[] = []) =>
-  ids.includes(event.entity_id) || (entity.includes('contact') && ids.includes(talkContact(event) ?? 0))
+  ids.includes(event.entity_id) ||
+  (entity.includes('contact') && ids.includes(besides(event)?.linked_talk_contact_id ?? 0))
 
 const sameValue = (told: string | number, asked: string | number): boolean =>
   String(told).toLowerCase() === String(asked).toLowerCase() || Number(told) === Number(asked)

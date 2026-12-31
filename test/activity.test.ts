@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 
 import { noteParams, type Page, type WritableNoteType } from '../src/index.ts'
+import { createPrivate } from '../src/private/index.ts'
 import { type AmoServer, startAmo, type StartOptions } from '../src/test/index.ts'
 import { clientOf, json, refusalOf } from './support.ts'
 
@@ -627,6 +628,81 @@ describe('events', () => {
       amo.events.pages({ entity: ['contact'], entity_id: [20], type: ['incoming_chat_message'] }),
     )
     expect(messages.map((event) => event.entity_id)).toEqual([10])
+  })
+
+  test('the events of the elements of a list are asked for by the list, alone and beside those of deals', async () => {
+    const { server, amo } = await start({
+      ...CARDS,
+      catalogs: [
+        { id: 30, name: 'Goods' },
+        { id: 31, name: 'Services' },
+      ],
+      catalogElements: [
+        { id: 900, catalog_id: 30, name: 'Pen' },
+        { id: 901, catalog_id: 31, name: 'Repair' },
+      ],
+      fields: { leads: [{ id: 501, type: 'text', name: 'Note' }] },
+    })
+    const goods = amo.catalogs.elements(30)
+    const { id: weight } = await amo.fields({ catalog: 30 }).create({ type: 'numeric', name: 'Weight' })
+    await goods.update(900, { name: 'Blue pen', fields: { [weight]: 5 } })
+    await amo.catalogs.elements(31).update(901, { name: 'Quick repair' })
+    await amo.leads.update(10, { name: 'Renamed' })
+    await amo.leads.link(10, { catalog_elements: [{ id: 900, catalog_id: 30, quantity: 1 }] })
+    const told = async (options: Parameters<typeof amo.events.pages>[0]) =>
+      (await all(amo.events.pages(options))).map(({ entity_id, type }) => `${entity_id} ${type}`).toSorted()
+    const ofPen = ['900 entity_linked', '900 name_field_changed', `900 custom_field_${weight}_value_changed`].toSorted()
+    expect(await told({ entity: ['catalog_30'], entity_id: [900] })).toEqual(ofPen)
+    expect(await told({ entity: ['catalog_30'] })).toEqual(ofPen)
+    /* On one page with deals none of them is left out, and none of another list comes in. */
+    const both = ['10 entity_linked', '10 name_field_changed', ...ofPen].toSorted()
+    expect(await told({ entity: ['lead', 'catalog_30'] })).toEqual(both)
+    server.trap('filters_ignored', { times: 1 })
+    expect(await told({ entity: ['lead', 'catalog_30'] })).toEqual(both)
+    server.trap('filters_ignored', { times: 1 })
+    const ofAnother = amo.events.pages({ entity: ['catalog_31'], entity_id: [900] })
+    expect((await refusalOf(all(ofAnother))).faults[0]?.code).toBe('filter_ignored')
+    expect((await refusalOf(all(amo.events.pages({ entity: ['catalog_99'] })))).kind).toBe('invalid')
+    const withs = { with: ['catalog_name', 'catalog_element_name'] } as const
+    const [renamed] = await all(amo.events.pages({ entity: ['catalog_30'], type: ['name_field_changed'], ...withs }))
+    expect(renamed).toMatchObject({
+      entity_type: 'catalog_element',
+      value_before: [{ name_field_value: { name: 'Pen' } }],
+      value_after: [{ name_field_value: { name: 'Blue pen' } }],
+      _embedded: { entity: { id: 900, name: 'Blue pen', catalog_id: 30, catalog_name: 'Goods' } },
+    })
+  })
+
+  test('a removed element is untied from its cards: events tell of it, `updated_at` of the cards does not', async () => {
+    const { server, amo } = await start({
+      ...CARDS,
+      catalogs: [{ id: 30 }, { id: 31 }],
+      catalogElements: [
+        { id: 900, catalog_id: 30 },
+        { id: 901, catalog_id: 31 },
+      ],
+      elementLinks: [
+        { entity_type: 'leads', entity_id: 10, element_id: 900, catalog_id: 30, quantity: 1 },
+        { entity_type: 'contacts', entity_id: 20, element_id: 901, catalog_id: 31, quantity: 1 },
+      ],
+    })
+    const before = [server.world.leads.get(10)?.updated_at, server.world.contacts.get(20)?.updated_at]
+    clock += 60
+    const { remove } = createPrivate(amo)
+    await remove('catalog_elements', [900])
+    await remove('catalogs', [31])
+    const events = await all(amo.events.pages({ type: ['entity_unlinked'] }))
+    const told = events.map(({ entity_id, value_before: [one] }) => [entity_id, one?.link?.entity.id])
+    expect(told.toSorted((a, b) => a[0]! - b[0]!)).toEqual([
+      [10, 900],
+      [20, 901],
+      [900, 10],
+      [901, 20],
+    ])
+    expect([server.world.leads.get(10)?.updated_at, server.world.contacts.get(20)?.updated_at]).toEqual(before)
+    expect(server.world.elementLinks).toEqual([])
+    /* What had been told of it is there after it. */
+    expect(await all(amo.events.pages({ entity: ['catalog_30'], entity_id: [900] }))).toHaveLength(1)
   })
 
   test('a filter amo does not know does not hand over strangers', async () => {

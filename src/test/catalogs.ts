@@ -2,6 +2,7 @@
 // of products. What amo refuses and what it takes in silence was seen on a live account (docs/facts.md).
 
 import { badBody, batch } from './cards.ts'
+import { watchElement } from './changes.ts'
 import { ids, list, readFilters } from './list.ts'
 import {
   type Ctx,
@@ -359,9 +360,11 @@ export function updateElements(ctx: Ctx): Reply {
       lost[id] = { id: asked, code: 400, message: 'Error 285.', request_id: asked }
     else
       planned.set(id, () => {
+        const tell = watchElement(world, element, fieldsOf(world, catalog.id), now)
         if (isNamed) element.name = elementName(item.name)
         element.custom_fields_values = written.values
         element.updated_at = now
+        tell()
       })
   }
   /* A wrong value writes nothing; an element that is not there leaves the others written. */

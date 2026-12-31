@@ -1,6 +1,7 @@
 // What amo's page deletes and brings back: cards, tasks, notes, lists and tags, where the API cannot.
 
 import { cardsOf, ONE } from './cards.ts'
+import { dropElement } from './links.ts'
 import { readFilters } from './list.ts'
 import { answer, at, phpMap } from './private-reply.ts'
 import { htmlPage, isObject, type Ctx, type Reply } from './reply.ts'
@@ -198,7 +199,7 @@ export function deleteElements(ctx: Ctx): Reply {
     const element = ctx.world.catalogElements.get(Number(id))
     if (!element) errors[id] = { id, code: 404, message: 'Error 282.' }
     else {
-      ctx.world.catalogElements.delete(element.id)
+      dropElement(ctx, element.id)
       deleted[id] = { id: element.id, catalog_id: element.catalog_id, name: element.name }
     }
   }
@@ -217,7 +218,7 @@ export function deleteCatalog(ctx: Ctx): Reply {
     else {
       ctx.world.catalogs.delete(catalog.id)
       for (const element of ctx.world.catalogElements.values())
-        if (element.catalog_id === catalog.id) ctx.world.catalogElements.delete(element.id)
+        if (element.catalog_id === catalog.id) dropElement(ctx, element.id)
       deleted[id] = { id: catalog.id, name: catalog.name }
     }
   }

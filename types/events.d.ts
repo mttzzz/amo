@@ -83,7 +83,8 @@ export type Event = {
   id: string
   type: string
   entity_id: number
-  /** In the singular: `lead`, `contact`, `company`, `customer`, `task`, `talk`, `catalog_{id}`. */
+  /** In the singular: `lead`, `contact`, `company`, `customer`, `task`, `talk`; `catalog_element` for an element of any list,
+   *  though it is asked for as `catalog_{id}`: which list it is stands in `_embedded.entity.catalog_id`. */
   entity_type: string
   /** 0: a robot, which is also what an integration's key writes as. */
   created_by: number
@@ -114,6 +115,9 @@ export type Event = {
               /** Only when asked by `with`. */
               name?: string | null | undefined
               is_deleted?: boolean | undefined
+              /** Of an element: its list, and with `with: ['catalog_name']` the name of the list. */
+              catalog_id?: number | undefined
+              catalog_name?: string | null | undefined
               /** Of a chat message: whose it is, when the event names the deal or the buyer. */
               linked_talk_contact_id?: number | undefined
               /** Of a contact that lies among the incoming requests, or a deal that does. */
