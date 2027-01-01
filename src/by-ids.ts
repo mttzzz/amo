@@ -5,12 +5,12 @@ import { sorted } from './sorted.ts'
 
 /* WHAT THE LISTS OF NOTES, TASKS AND EVENTS SHARE: borders of time, and lists asked by many ids. */
 
-/* A `to` without a `from` notes ignore, a `from` of nought finds nothing in notes and tasks, and amo is asked a second wider
-   than was said: the earliest beginning is 2. */
-export const bounded = ({ from, to }: TimeRange = {}): TimeRange => ({
-  from: from === undefined && to === undefined ? undefined : Math.max(from ?? 2, 2),
-  to,
-})
+/* A `to` without a `from` notes ignore, a `from` of nought finds nothing in notes and tasks: amo is asked from 1 at the
+   earliest, which is a second wider than 2. */
+export function bounded({ from, to, exact }: TimeRange = {}): TimeRange {
+  const earliest = exact ? 1 : 2
+  return { from: from === undefined && to === undefined ? undefined : Math.max(from ?? earliest, earliest), to, exact }
+}
 
 /* amo takes every id in one address: a long one nothing on the way reads, and it would pass for amo's silence. */
 export const IDS_AT_ONCE = 250
@@ -51,11 +51,12 @@ interface ByIds {
   id?: readonly number[]
   entity_id?: readonly number[]
   direction?: 'asc' | 'desc'
+  page?: number
 }
 
 /**
  * A list by ids, 250 an address. The order holds across the addresses only when it is by the id itself (`isById`);
- * otherwise, and for more cards than that, it is `too_many`.
+ * otherwise, for one page alone, and for more cards than that, it is `too_many`.
  */
 export function pagesByIds<T, Options extends ByIds>(
   operation: string,
@@ -63,10 +64,10 @@ export function pagesByIds<T, Options extends ByIds>(
   isById: boolean,
   listed: (asked: Options) => AsyncGenerator<Page<T>, void, void>,
 ): AsyncGenerator<Page<T>, void, void> {
-  const { id, entity_id, direction = 'asc' } = options
+  const { id, entity_id, direction = 'asc', page } = options
   if (entity_id && entity_id.length > IDS_AT_ONCE) tooMany(operation, 'entity_id')
   if (!id || id.length <= IDS_AT_ONCE) return listed(options)
-  if (!isById) tooMany(operation, 'id')
+  if (!isById || page !== undefined) tooMany(operation, 'id')
   const ids = sorted(new Set(id), (a, b) => (direction === 'asc' ? a - b : b - a))
   return chained(chunksOf(ids, IDS_AT_ONCE), (some) => listed({ ...options, id: some }))
 }

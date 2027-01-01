@@ -71,6 +71,11 @@ export interface ListOptions {
   direction?: 'asc' | 'desc'
   /** 250 by default, amo gives no more. */
   limit?: number
+  /** This page alone, by one request: for whoever keeps his place himself. It comes also when nothing on it is what was
+   *  asked (`count` tells how many there were), an empty one does not.
+   *  Refused (`not_one_request`) where the library reads more than one: `fields` without the paid filter of the account, a
+   *  search of contacts or companies in another order than from the oldest. */
+  page?: number
 }
 
 export interface LeadListOptions extends Omit<ListOptions, 'order'> {
@@ -86,7 +91,11 @@ export interface LeadListOptions extends Omit<ListOptions, 'order'> {
 const number = z.number()
 const range = z.strictObject({ from: number.optional(), to: number.optional() })
 /** `TimeRange` in its shape. */
-export const timeShape = z.strictObject({ from: z.int().optional(), to: z.int().optional() })
+export const timeShape = z.strictObject({
+  from: z.int().optional(),
+  to: z.int().optional(),
+  exact: z.boolean().optional(),
+})
 const one = z.int().positive()
 const user = z.int().nonnegative()
 const users = z.union([user, z.array(user).readonly()]).optional()
@@ -110,6 +119,7 @@ const common = {
   order: z.enum(['id', 'updated_at']).optional(),
   direction: z.enum(['asc', 'desc']).optional(),
   limit: one.optional(),
+  page: one.optional(),
 }
 export const listOptions = z.strictObject(common)
 export const leadListOptions = z.strictObject({
@@ -538,6 +548,7 @@ async function* inOrder<T extends Filterable>(
     yield {
       items: items.slice(from, from + size),
       rejected: from === 0 ? rejected : [],
+      count: Math.min(size, items.length - from) + (from === 0 ? rejected.length : 0),
       hasNext: from + size < items.length,
     }
   }
@@ -554,7 +565,12 @@ export async function* cardPages<T extends Filterable>(
   /* The pages of a search among contacts or companies go from the oldest whatever order is asked, which amo then keeps
      inside a page only. */
   const isFromOldest = (options.order ?? 'id') === 'id' && options.direction !== 'desc'
+  const mustBeOne = (): void => {
+    if (options.page === undefined) return
+    throw new AmoError('invalid', { operation, faults: [{ path: 'page', code: 'not_one_request' }] })
+  }
   if (options.query !== undefined && type !== 'leads' && !isFromOldest) {
+    mustBeOne()
     const found = { ...options, order: undefined, direction: undefined, limit: undefined }
     yield* inOrder(cardPages(transport, directory, list, found), options)
     return
@@ -568,6 +584,7 @@ export async function* cardPages<T extends Filterable>(
     shape,
     parts: { query: { ...list.query, ...query, ...more } },
     limit: options.limit,
+    page: options.page,
     fits: all.length === 0 ? undefined : (card, slack) => all.every((check) => check(card, slack)),
   })
   if (fields.length === 0) {
@@ -596,6 +613,7 @@ export async function* cardPages<T extends Filterable>(
     }
   }
 
+  mustBeOne()
   /* Cards named by their ids need no page: the official list reads them, the incoming ones too, and the checks follow. */
   const stages = type === 'leads' && !options.id ? await stagesOf(directory, options) : {}
   /* No stage is no deal; without them the page would give every open one. */
@@ -608,9 +626,9 @@ export async function* cardPages<T extends Filterable>(
   const listed = (some: number[]) => pagesOf(transport, request({ 'filter[id][]': some }, checks))
   /* The page may have said more than was asked; an empty page of the official list is no sign of anything here. */
   async function* read(): AsyncGenerator<Page<T>, void, void> {
-    for await (const { items, rejected, hasNext } of chained(chunksOf(named, AT_ONCE), listed)) {
+    for await (const { items, rejected, ...rest } of chained(chunksOf(named, AT_ONCE), listed)) {
       const fitting = items.filter((card) => fieldChecks.every((check) => check(card, 0)))
-      if (fitting.length > 0 || rejected.length > 0) yield { items: fitting, rejected, hasNext }
+      if (fitting.length > 0 || rejected.length > 0) yield { items: fitting, rejected, ...rest }
     }
   }
   /* The named cards come 250 a request, so any other order than by id is ours to make, of all of them. */

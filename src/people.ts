@@ -120,8 +120,10 @@ const roleShape = softObject({
   name: z.string(),
   rights: softObject(access),
   _links: selfLinks,
-  /* Ids of those who have the role. */
-  _embedded: softObject({ users: z.array(z.int()).optional() }).optional(),
+  /* Ids of those who have the role. amo gives each with a name and a mail (told), its reference the ids alone. */
+  _embedded: softObject({
+    users: z.array(z.union([z.int(), softObject({ id }).transform((user) => user.id)])).optional(),
+  }).optional(),
 })
 export type Role = z.infer<typeof roleShape>
 

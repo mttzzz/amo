@@ -48,6 +48,11 @@ export interface ListOptions {
   direction?: 'asc' | 'desc'
   /** 250 by default, amo gives no more. */
   limit?: number
+  /** This page alone, by one request: for whoever keeps his place himself. It comes also when nothing on it is what was
+   *  asked (`count` tells how many there were), an empty one does not.
+   *  Refused (`not_one_request`) where the library reads more than one: `fields` without the paid filter of the account, a
+   *  search of contacts or companies in another order than from the oldest. */
+  page?: number
 }
 export interface LeadListOptions extends Omit<ListOptions, 'order'> {
   order?: 'id' | 'updated_at' | 'created_at'

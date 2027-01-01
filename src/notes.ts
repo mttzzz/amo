@@ -172,6 +172,9 @@ export interface NoteOptions {
   with?: readonly 'is_pinned'[]
   /** 250 by default, amo gives no more. */
   limit?: number
+  /** This page alone, by one request: for whoever keeps his place himself. It comes also when nothing on it is what was
+   *  asked (`count` tells how many there were), an empty one does not. */
+  page?: number
 }
 
 export interface NotesOfKindOptions extends NoteOptions {
@@ -261,6 +264,7 @@ function createNoteMethods(
     direction = 'asc',
     with: withs,
     limit,
+    page,
   }: NotesOfKindOptions) =>
     pagesOf(transport, {
       operation: operations.list,
@@ -278,6 +282,7 @@ function createNoteMethods(
         },
       },
       limit,
+      page,
       fits: (note, slack) =>
         inRange(note.updated_at, updated, slack) &&
         (note_type?.includes(note.note_type) ?? true) &&

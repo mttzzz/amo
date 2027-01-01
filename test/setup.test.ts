@@ -145,7 +145,7 @@ test('people asked with their roles come fifty to a page, all of them', async ()
 })
 
 test('a change of a role replaces the rights of what is named and keeps the rest', async () => {
-  const { amo } = await start()
+  const { amo, server } = await start()
   const own = { view: 'A', edit: 'A', add: 'A', delete: 'D', export: 'D' } as const
   const role = await amo.roles.create({
     name: 'Seller',
@@ -160,6 +160,11 @@ test('a change of a role replaces the rights of what is named and keeps the rest
   })
   await amo.roles.update(role.id, { rights: { leads: { ...own, delete: 'M' } } })
   expect((await amo.roles.get(role.id))?.rights).toMatchObject({ leads: { delete: 'M' }, contacts: own })
+  const has = async () => (await amo.roles.all({ with: ['users'] })).map(({ _embedded }) => _embedded?.users)
+  expect(await has()).toEqual([[]])
+  /* amo gives whoever has the role with his name and mail; his id is what stands for him. */
+  server.world.users.values().next().value!.rights.role_id = role.id
+  expect(await has()).toEqual([[[...server.world.users.keys()][0]!]])
   expect(await amo.roles.remove(role.id)).toBeTrue()
   expect(await amo.roles.remove(role.id)).toBeFalse()
 })

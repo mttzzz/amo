@@ -38,15 +38,15 @@ export interface Written {
 /** A card in the bin: amo keeps no more of it than this. */
 export interface Deleted {
   id: number
-  /** The moment of deletion; `null` of contacts and companies. */
+  /** The moment of deletion; `null` of contacts and companies, but in accounts that give them whole. */
   updated_at: number | null
   /** 0: a robot, or whoever wrote with a key. */
   updated_by: number | null
 }
 export interface DeletedOptions {
   id?: readonly number[]
-  /** By the moment of deletion. amo takes a second to spare and tells no moment of contacts and companies: of them a card
-   *  of the second before `from` comes too. */
+  /** By the moment of deletion. amo takes a second to spare, and where it tells no moment of contacts and companies a card of
+   *  the second before `from` comes too. */
   updated?: TimeRange
   limit?: number
 }

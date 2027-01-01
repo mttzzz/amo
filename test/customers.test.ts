@@ -83,6 +83,22 @@ test('what amo ignores as a filter is sorted out by the library', async () => {
   expect(await ids({ updated: { from: 4_000_000_000 } })).toEqual([])
 })
 
+test('the moment of change is asked of amo, which obeys it in some accounts, and sorted out here in any', async () => {
+  for (const is_api_filter_enabled of [true, false]) {
+    const { amo, server } = await start({
+      ...SEGMENTS,
+      account: { ...SEGMENTS.account, is_api_filter_enabled },
+      customers: [1, 2, 3].map((id) => ({ id, name: `c${id}`, updated_at: 1_700_000_000 + id * 10 })),
+    })
+    const pages = []
+    for await (const { items, count } of amo.customers.pages({ updated: { from: 1_700_000_020 } })) {
+      pages.push([items.map(({ id }) => id), count])
+    }
+    expect(pages).toEqual([[[3, 2], is_api_filter_enabled ? 2 : 3]])
+    expect(server.requests.at(-1)?.query).toContainEqual(['filter[updated_at][from]', '1700000019'])
+  }
+})
+
 test('purchases are recorded, counted and taken away only from their own buyer', async () => {
   const { server, amo } = await start(SEGMENTS)
   const ann = amo.customers.transactions.of(10)

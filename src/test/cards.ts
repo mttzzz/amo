@@ -142,6 +142,7 @@ function view(ctx: Ctx, type: EntityType, card: Card, asked: Set<string>) {
 
 /** An element of the bin keeps nothing but its id; a deal also the moment of its removal and who did it. */
 function binned(ctx: Ctx, type: EntityType, card: Card) {
+  if (ctx.wholeBin) return { ...view(ctx, type, card, new Set()), is_deleted: false }
   const gone = {
     ...view(ctx, type, card, new Set()),
     name: null,

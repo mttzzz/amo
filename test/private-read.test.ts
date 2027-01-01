@@ -195,11 +195,37 @@ const texts = async (pages: AsyncIterable<{ items: { message: { text?: string | 
 
 test('the history of a chat comes page by page, the newest first, with a token exchanged when refused', async () => {
   const { server, own } = await start(CHATS)
+  const asked = () => server.requests.filter(({ path }) => path.endsWith('/messages')).length
   expect(await texts(own.chats.messages(CHAT, { limit: 2 }))).toEqual(['m4', 'm3', 'm2', 'm1', 'm0'])
+  /* Two, two and one: a page that is not full is the last. */
+  expect(asked()).toBe(3)
+  const pages = []
+  for await (const { count, hasNext } of own.chats.messages(CHAT, { limit: 3 })) pages.push([count, hasNext])
+  expect(pages).toEqual([
+    [3, true],
+    [2, false],
+  ])
   /* The server forgets the token: 401, then another one. */
   server.reset(CHATS)
   expect(await texts(own.chats.messages(CHAT))).toHaveLength(5)
   expect(await texts(own.chats.messages('00000000-0000-4000-8000-00000000c999'))).toEqual([])
+})
+
+test('a message that comes while a chat is read moves the others along; a few unreadable ones are told', async () => {
+  const { server, own } = await start(CHATS)
+  const found = []
+  for await (const { items } of own.chats.messages(CHAT, { limit: 5 })) {
+    found.push(items.length)
+    server.world.talkMessages.push({ ...server.world.talkMessages[0]!, id: crypto.randomUUID(), created_at: T + 99 })
+  }
+  expect(found).toEqual([5])
+  for (const message of server.world.talkMessages) Object.assign(message, { id: 7 })
+  const told = []
+  for await (const page of own.chats.messages(CHAT)) told.push([page.items.length, page.rejected.length])
+  expect(told).toEqual([[0, 6]])
+  expect(await refusalOf(texts(own.chats.messages(CHAT, { limit: 6 })))).toMatchObject({
+    faults: [{ code: 'unreadable' }],
+  })
 })
 
 test('a chat host that passes over `offset` is not read for ever', async () => {

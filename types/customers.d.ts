@@ -152,6 +152,9 @@ export interface CustomerListOptions {
   fields?: FieldQueries
   /** 250 by default, amo gives no more. */
   limit?: number
+  /** This page alone, by one request: for whoever keeps his place himself. It comes also when nothing on it is what was
+   *  asked (`count` tells how many there were), an empty one does not. */
+  page?: number
 }
 export interface Customers extends Links {
   /** `disabled`, `segments`, `periodicity` or `unavailable` (the plan has none), remembered for minutes. */

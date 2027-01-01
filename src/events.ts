@@ -184,6 +184,9 @@ export interface EventOptions extends EventWith {
   value_after?: EventValue
   /** 250 by default: amo gives no more, the reference says 100. */
   limit?: number
+  /** This page alone, by one request: for whoever keeps his place himself. It comes also when nothing on it is what was
+   *  asked (`count` tells how many there were), an empty one does not. */
+  page?: number
 }
 
 export interface Events {
@@ -321,6 +324,7 @@ export function createEvents(transport: Transport): Events {
           },
         },
         limit: options.limit,
+        page: options.page,
         fits: (event, slack) =>
           (ids?.includes(event.id) ?? true) &&
           inRange(event.created_at, created, slack) &&

@@ -13,6 +13,8 @@ export interface Page<T> {
   items: T[]
   /** Elements amo gave in a shape we cannot read, as they came. They do not spoil the page, and may be all there is on it. */
   rejected: unknown[]
+  /** How many elements amo gave, those included that fell out of what was asked. */
+  count: number
   /** `false`: this is the last one. `true`: there may be more, and the next step of the loop asks for it. */
   hasNext: boolean
 }
@@ -41,6 +43,8 @@ export interface ListRequest<T> {
   parts: Parts
   /** 250 by default. */
   limit?: number
+  /** This page alone, by one request. It is given also when nothing on it is what was asked; an empty one is not. */
+  page?: number
   /** Does the element answer what was asked? amo ignores a filter it does not know and returns everything. Borders of time
    *  are asked for with a second to spare (`slack` 1) and kept exactly (0). */
   fits?: (item: T, slack: 0 | 1) => boolean
@@ -53,8 +57,12 @@ export async function* pagesOf<T>(transport: Transport, request: ListRequest<T>)
   const limit = Math.min(request.limit ?? PAGE_LIMIT, PAGE_LIMIT)
   /* Nobody asked for is nobody found: amo would leave an empty filter out and give everything. */
   if (Object.values(parts.query ?? {}).some((value) => Array.isArray(value) && value.length === 0)) return
+  const isOne = request.page !== undefined
+  if (isOne && !(Number.isSafeInteger(request.page) && request.page! > 0)) {
+    throw new AmoError('invalid', { operation, faults: [{ path: 'page', code: 'wrong_kind' }] })
+  }
   let firstBefore = ''
-  for (let page = 1; ; page += 1) {
+  for (let page = request.page ?? 1; ; page += 1) {
     const query = { ...parts.query, limit, page }
     // oxlint-disable-next-line no-await-in-loop -- the next page is asked for when the caller has taken this one
     const answer = await transport.send(operation, { ...parts, query })
@@ -77,8 +85,8 @@ export async function* pagesOf<T>(transport: Transport, request: ListRequest<T>)
     /* A thing changed at this very moment may fall out of its filter; a page of strangers means that nobody has filtered. */
     if (fits && all.length > 0 && !all.some((item) => fits(item, 1))) throw failed('filter_ignored')
     const items = fits ? all.filter((item) => fits(item, 0)) : all
-    if (items.length > 0 || rejected.length > 0) yield { items, rejected, hasNext }
-    if (!hasNext) return
+    if (items.length > 0 || rejected.length > 0 || isOne) yield { items, rejected, count: elements.length, hasNext }
+    if (!hasNext || isOne) return
   }
 }
 
@@ -86,18 +94,26 @@ export interface TimeRange {
   /** Seconds, both ends included. */
   from?: number
   to?: number
+  /** Asks amo for these very ends. By default it is asked a second wider on both sides and the spare is left out here: lists
+   *  lose what stands at an end, each in its own way. For whoever minds the ends himself. */
+  exact?: boolean
 }
 
 /* Lists differ in what they do with the ends of a range (docs/facts.md): with a second more on both sides none loses any. */
-export function rangeQuery(operation: string, name: string, { from, to }: TimeRange = {}): NonNullable<Parts['query']> {
+export function rangeQuery(
+  operation: string,
+  name: string,
+  { from, to, exact = false }: TimeRange = {},
+): NonNullable<Parts['query']> {
+  const spare = exact ? 0 : 1
   for (const end of [from, to]) {
     /* Milliseconds would find nothing, in silence. */
     if (end === undefined || (Number.isSafeInteger(end) && end < 100_000_000_000)) continue
     throw new AmoError('invalid', { operation, faults: [{ path: name, code: 'not_seconds' }] })
   }
   return {
-    [`filter[${name}][from]`]: from === undefined ? undefined : from - 1,
-    [`filter[${name}][to]`]: to === undefined ? undefined : to + 1,
+    [`filter[${name}][from]`]: from === undefined ? undefined : from - spare,
+    [`filter[${name}][to]`]: to === undefined ? undefined : to + spare,
   }
 }
 export const inRange = (at: number, { from, to }: TimeRange = {}, slack: 0 | 1 = 0): boolean =>

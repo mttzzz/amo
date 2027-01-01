@@ -65,7 +65,7 @@ export interface Written {
 /** A card in the bin: amo keeps no more of it than this. */
 export interface Deleted {
   id: number
-  /** The moment of deletion; `null` of contacts and companies. */
+  /** The moment of deletion; `null` of contacts and companies, but in accounts that give them whole. */
   updated_at: number | null
   /** 0: a robot, or whoever wrote with a key. */
   updated_by: number | null
@@ -73,8 +73,8 @@ export interface Deleted {
 
 export interface DeletedOptions {
   id?: readonly number[]
-  /** By the moment of deletion. amo takes a second to spare and tells no moment of contacts and companies: of them a card
-   *  of the second before `from` comes too. */
+  /** By the moment of deletion. amo takes a second to spare, and where it tells no moment of contacts and companies a card of
+   *  the second before `from` comes too. */
   updated?: TimeRange
   limit?: number
 }
@@ -157,19 +157,17 @@ const created = z.object({ id: z.int().positive() })
 const written = z.object({ id: z.int().positive(), updated_at: z.int() })
 const binned = softObject({
   id: z.int().positive(),
-  /* amo has said `false` of deleted contacts and companies; what is in the bin has lost its creation in any case. */
   is_deleted: z.boolean(),
   created_at: z.int().nullish(),
   updated_at: z.int().nullish(),
   updated_by: z.int().nullish(),
+}).transform(({ id, is_deleted, created_at, updated_at, updated_by }) => {
+  /* In some accounts contacts and companies come out of the bin whole and with `is_deleted: false`, as living ones do;
+     `updated_at` is the moment of deletion there too. */
+  const looksAlive = !is_deleted && created_at != null
+  const gone: Deleted = { id, updated_at: updated_at ?? null, updated_by: updated_by ?? null }
+  return { id, looksAlive, gone }
 })
-  /* A living card among them: amo has not heard of `only_deleted`. */
-  .refine((card) => card.is_deleted || card.created_at === null, { path: ['is_deleted'] })
-  .transform(({ id, updated_at, updated_by }): Deleted => ({
-    id,
-    updated_at: updated_at ?? null,
-    updated_by: updated_by ?? null,
-  }))
 
 /** Contacts and companies: who has a phone can be found by it. */
 export interface ByPhone<T extends Card, Embeds extends string> {
@@ -393,6 +391,20 @@ export function createEntities<
 
   const inTurn = <R>(id: number, work: () => Promise<R>) => turns(`${type}:${id}`, work, transport.signal)
 
+  /** Whom the ordinary list knows: a card in the bin is not in it. */
+  async function livingAmong(ids: readonly number[]): Promise<ReadonlySet<number>> {
+    const found = await mapByIds(operations.list, type, ids, (chunk) =>
+      pagesOf(transport, {
+        operation: operations.list,
+        key: type,
+        shape: created,
+        parts: { query: { 'filter[id][]': chunk } },
+        fits: ({ id }) => chunk.includes(id),
+      }),
+    )
+    return new Set(found.keys())
+  }
+
   return {
     ...createLinks(transport, type),
 
@@ -421,7 +433,7 @@ export function createEntities<
     async *deleted(options = {}) {
       const { id, updated, limit } = checked(operations.list, deletedShape, options)
       const asked = id && new Set(id)
-      yield* pagesOf(transport, {
+      const binnedPages = pagesOf(transport, {
         operation: operations.list,
         key: type,
         shape: binned,
@@ -434,9 +446,20 @@ export function createEntities<
           },
         },
         limit,
-        fits: (card, slack) =>
-          (asked?.has(card.id) ?? true) && (card.updated_at === null || inRange(card.updated_at, updated, slack)),
+        fits: ({ gone }, slack) =>
+          (asked?.has(gone.id) ?? true) && (gone.updated_at === null || inRange(gone.updated_at, updated, slack)),
       })
+      for await (const { items, ...page } of binnedPages) {
+        const doubtful = items.filter(({ looksAlive }) => looksAlive).map((card) => card.id)
+        const living = await livingAmong(doubtful)
+        const gone = items.filter((card) => !living.has(card.id)).map((card) => card.gone)
+        if (items.length > 0 && gone.length === 0) {
+          /* Nobody of them is in the bin: amo has not heard of `only_deleted`. */
+          const faults = [{ path: `_embedded.${type}`, code: 'filter_ignored' }]
+          throw new AmoError('unavailable', { operation: operations.list, faults })
+        }
+        yield { ...page, items: gone }
+      }
     },
 
     async create(input, options) {

@@ -248,6 +248,11 @@ export declare const TRAPS: {
     met: string
     answer: ({ work, ctx }: Turn) => Reply | undefined
   }
+  whole_bin: {
+    does: string
+    met: string
+    answer: ({ work, ctx }: Turn) => Reply | undefined
+  }
   bad_element: {
     does: string
     met: string

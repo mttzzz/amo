@@ -447,6 +447,7 @@ export function createAmojo(options: AmojoOptions): Amojo {
           /* A page may come a little short although there is more, as lists of amo do (`pages.ts`). */
           const hasNext = messages.length > HISTORY_PAGE / 2
           yield {
+            count: messages.length,
             hasNext,
             items: read.flatMap(({ item }) => (item === undefined ? [] : [item])),
             rejected: read.filter(({ item }) => item === undefined).map(({ element }) => element),

@@ -235,6 +235,16 @@ export const TRAPS = {
       return work()
     },
   },
+  whole_bin: {
+    does: 'Gives the contacts and companies of the bin whole, with `is_deleted: false`: as living ones.',
+    met: 'A living account, told by a program: every one of its 42 contacts and 7 companies there.',
+    answer: ({ work, ctx }) => {
+      const isBin = (ctx.query.get('with') ?? '').split(',').includes('only_deleted')
+      if (!isBin || !/\/(?:contacts|companies)$/u.test(ctx.path)) return undefined
+      ctx.wholeBin = true
+      return work()
+    },
+  },
   bad_element: {
     does: 'Gives one element of a list in a broken shape: its `id` a string (of an event a number) or missing.',
     met: 'One malformed record among thousands: the rest of the page is good.',

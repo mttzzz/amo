@@ -260,9 +260,14 @@ test('a search for a phone that cannot be read is a failure, not nobody', async 
 test('the bin takes nothing amo answers beside what was asked', async () => {
   const gone = { id: 2, is_deleted: true, updated_at: AT - 100, updated_by: 0 }
   const living = { id: 1, is_deleted: false, created_at: AT, updated_at: AT }
-  const { leads } = clientOf({ fetch: async () => json({ _embedded: { leads: [gone, living] } }) })
+  /* The living one is there when the ordinary list is asked for it. */
+  const { leads } = clientOf({
+    fetch: async (url) => json({ _embedded: { leads: url.includes('only_deleted') ? [gone, living] : [living] } }),
+  })
   const read = await collect(leads.deleted())
-  expect([read.items.map(({ id }) => id), read.rejected.length]).toEqual([[2], 1])
+  expect([read.items.map(({ id }) => id), read.rejected.length]).toEqual([[2], 0])
+  const deaf = clientOf({ fetch: async () => json({ _embedded: { leads: [living] } }) }).leads
+  expect((await refusalOf(idsOf(deaf.deleted()))).faults).toEqual([{ path: '_embedded.leads', code: 'filter_ignored' }])
   const only = clientOf({ fetch: async () => json({ _embedded: { leads: [gone] } }) }).leads
   expect((await refusalOf(idsOf(only.deleted({ id: [1] })))).kind).toBe('unavailable')
   expect((await refusalOf(idsOf(only.deleted({ updated: { from: AT } })))).kind).toBe('unavailable')

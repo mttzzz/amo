@@ -76,8 +76,13 @@ export interface Files {
   /** By their uuids; whoever is not in the map is not there, or lies in the bin. The keys are amo's own, in lower case. */
   byUuids: (uuids: readonly string[]) => Promise<Map<string, DriveFile>>
   /** The latest first, always: amo takes no order. A file added meanwhile shifts the pages by one, and so does a removal:
-   *  **remove only after the walk**, or files are passed over in silence. */
-  pages: (filter?: FileFilter) => AsyncGenerator<Page<DriveFile>, void, void>
+   *  **remove only after the walk**, or files are passed over in silence. `page`: that one alone, by one request; it comes
+   *  also when nothing on it is what was asked (`count` tells how many there were), an empty one does not. */
+  pages: (
+    filter?: FileFilter & {
+      page?: number
+    },
+  ) => AsyncGenerator<Page<DriveFile>, void, void>
   /** With a filter it is two requests: a count of everything looks like any other, so the files of the filter are looked
    *  at first (and so before `quota`). */
   count: (filter?: FileFilter) => Promise<number>

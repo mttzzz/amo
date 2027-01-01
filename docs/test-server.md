@@ -95,6 +95,7 @@ const remove = server.trap('empty_200', { on: 'GET /api/v4/leads', times: 1 })
 | `file_not_found`                          | 404 «File not found.» as JSON, though the thing is there; nothing done                                        |
 | `no_words`                                | 400 with an empty body; nothing done                                                                          |
 | `no_list`, `bad_element`                  | a list is missing, or one `id` in it is a string, of an event a number (`id: 'missing'`: absent)              |
+| `whole_bin`                               | contacts and companies come out of the bin whole, `is_deleted: false`                                         |
 | `request_stays`                           | a write moves the deal of an incoming request on, and the request stays in `GET leads/unsorted`               |
 | `short_page`, `foreign_next`, `same_page` | a short page without `next`, `next` on a foreign host, `page` ignored                                         |
 | `filters_ignored`                         | everything is returned                                                                                        |

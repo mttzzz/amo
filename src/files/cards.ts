@@ -102,7 +102,7 @@ export function cardFiles(transport: Transport, entity: FilesOf, id: number): Ca
         const faults = [{ path: '_embedded.files', code: items.length === 0 ? 'unreadable' : 'same_page' }]
         throw new AmoError('unavailable', { operation: LIST, status: answer.status, faults })
       }
-      yield { items, rejected, hasNext }
+      yield { items, rejected, count: elements.length, hasNext }
       if (!hasNext) return
       before_id = lowest
     }

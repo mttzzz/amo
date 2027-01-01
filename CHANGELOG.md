@@ -5,9 +5,14 @@
 Роботу: можно.
 
 - **New: a page says whether there may be another**, `hasNext`, in every list.
+- **New: one page alone**, `page: 3`, of cards, buyers, notes, tasks, events and files, and the ends of a range as they were given, `updated: { from, to, exact: true }`: for a program that keeps its place itself. Every page tells its `count`, how many elements amo gave.
 - **New: a `budget` is told the host of a request**: `turn(priority, signal, host)`, `limited(host)`. One written for two arguments works as before.
 - **Cured: a page whose every element is unreadable** is told as `rejected`, as one among others is. It failed the whole list: asked for by ids that is often one record, and it stopped the same program every time. Ten and more of them, and none readable, are still a failure: amo has changed.
-- **`/test`**: `unsorted.accept` with a stage of another pipeline takes the deal there, as amo does; it was refused. `bad_element` spoils an event too. New trap `request_stays`: an incoming request still listed although its deal has moved on, as living accounts have shown.
+- **Cured: the bin of contacts and companies** in accounts where amo gives them whole and calls them not deleted: `contacts.deleted()` failed, `companies.deleted()` gave them as `rejected`.
+- **Cured: `roles.all({ with: ['users'] })`** gave the roles somebody has as unreadable.
+- `customers.pages({ updated })` asks amo by the moment of change too, which accounts with the paid filter obey: fewer pages there, the same buyers.
+- **Cured: `chats.messages`** ends at a page that is not full, without asking for one more.
+- **`/test`**: `unsorted.accept` with a stage of another pipeline takes the deal there, as amo does; it was refused. `bad_element` spoils an event too. New trap `request_stays`: an incoming request still listed although its deal has moved on, as living accounts have shown. New trap `whole_bin`; the people of a role come as amo gives them.
 
 ## 1.1.0 (31.12.2026)
 

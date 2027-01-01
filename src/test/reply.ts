@@ -39,6 +39,8 @@ export interface Ctx {
   /** Set by traps: every filter is ignored, or `page` is. */
   noFilters: boolean
   firstPage: boolean
+  /** Set by a trap: contacts and companies come out of the bin whole, as living ones. */
+  wholeBin?: boolean
   /** Set by a trap: the order inside one second is another for every depth of a page. */
   ties?: number
   /** The account has changed its address. */

@@ -2,7 +2,7 @@ import { z } from '#zod'
 
 import { readBody } from '../answers.ts'
 import { AmoError, isAmoError } from '../errors.ts'
-import type { Page } from '../pages.ts'
+import { ALL_BAD, type Page } from '../pages.ts'
 import { checked, checkId } from '../requests.ts'
 import { extra, softObject } from '../shapes/soft.ts'
 import type { Transport } from '../transport.ts'
@@ -139,20 +139,21 @@ export function createPageChats(transport: Transport): PageChats {
         const read = elements.map((element) => ({ element, item: messageShape.safeParse(element).data }))
         const rejected = read.filter(({ item }) => item === undefined).map(({ element }) => element)
         const items = read.flatMap(({ item }) => (item === undefined ? [] : [item]))
-        if (items.length === 0) {
+        /* A page that is not full is the last one here (told by a program that has read tens of thousands of chats so). */
+        const hasNext = elements.length >= limit
+        if (items.length === 0 && (hasNext || elements.length >= ALL_BAD)) {
           throw new AmoError('unavailable', { operation: HISTORY, faults: [{ path: '', code: 'unreadable' }] })
         }
         /* A message that has come since pushes one of the page before into this one. A page with nothing new is a host
            that passes over `offset`: it would be read for ever. */
         const fresh = items.filter((message) => !before.has(message.id))
-        if (fresh.length === 0) {
-          /* A short page is the end, whatever it repeats. */
-          if (elements.length < limit) return
+        if (items.length > 0 && fresh.length === 0) {
+          if (!hasNext) return
           throw new AmoError('unavailable', { operation: HISTORY, faults: [{ path: '', code: 'same_page' }] })
         }
         before = new Set(items.map((message) => message.id))
-        /* The host says nothing of the end: the next page is asked for until one brings nothing. */
-        yield { items: fresh, rejected, hasNext: true }
+        yield { items: fresh, rejected, count: elements.length, hasNext }
+        if (!hasNext) return
         offset += elements.length
       }
     },

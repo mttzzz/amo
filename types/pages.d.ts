@@ -3,6 +3,8 @@ export interface Page<T> {
   items: T[]
   /** Elements amo gave in a shape we cannot read, as they came. They do not spoil the page, and may be all there is on it. */
   rejected: unknown[]
+  /** How many elements amo gave, those included that fell out of what was asked. */
+  count: number
   /** `false`: this is the last one. `true`: there may be more, and the next step of the loop asks for it. */
   hasNext: boolean
 }
@@ -10,4 +12,7 @@ export interface TimeRange {
   /** Seconds, both ends included. */
   from?: number
   to?: number
+  /** Asks amo for these very ends. By default it is asked a second wider on both sides and the spare is left out here: lists
+   *  lose what stands at an end, each in its own way. For whoever minds the ends himself. */
+  exact?: boolean
 }

@@ -79,6 +79,9 @@ export interface TaskOptions {
   direction?: 'asc' | 'desc'
   /** 250 by default, amo gives no more. */
   limit?: number
+  /** This page alone, by one request: for whoever keeps his place himself. It comes also when nothing on it is what was
+   *  asked (`count` tells how many there were), an empty one does not. */
+  page?: number
 }
 
 export interface TaskWritten {
@@ -206,6 +209,7 @@ export function createTasks(transport: Transport): Tasks {
     order = 'id',
     direction = 'asc',
     limit,
+    page,
   }: TaskOptions) => {
     const responsible = responsible_user_id === undefined ? undefined : [responsible_user_id].flat()
     const authors = created_by === undefined ? undefined : [created_by].flat()
@@ -228,6 +232,7 @@ export function createTasks(transport: Transport): Tasks {
         },
       },
       limit,
+      page,
       fits: (task, slack) =>
         (ids?.includes(task.id) ?? true) &&
         (entity_type === undefined || task.entity_type === entity_type) &&

@@ -68,7 +68,9 @@ const roleView = (ctx: Ctx, role: Role, users: boolean) => ({
   ...(users
     ? {
         _embedded: {
-          users: [...ctx.world.users.values()].filter((user) => user.rights.role_id === role.id).map((user) => user.id),
+          users: [...ctx.world.users.values()]
+            .filter((user) => user.rights.role_id === role.id)
+            .map(({ id, name, email, lang }) => ({ id, name, email, lang, _links: link(ctx, `users/${id}`) })),
         },
       }
     : {}),

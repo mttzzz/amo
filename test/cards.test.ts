@@ -315,6 +315,29 @@ test('the bin tells what was deleted, and nothing else of it', async () => {
   expect(await idsOf(amo.leads.deleted({ updated: { from: AT + 10 } }))).toEqual([])
 })
 
+test('contacts and companies that lie whole in the bin are told from living ones by the ordinary list', async () => {
+  const seed = [{ id: 5 }, { id: 6 }, { id: 7 }]
+  const { server, amo } = await start({ contacts: seed, companies: seed.map(({ id }) => ({ id: id + 10 })) })
+  const isGone = { is_deleted: true, updated_at: AT }
+  for (const id of [5, 6]) Object.assign(server.world.contacts.get(id)!, isGone)
+  Object.assign(server.world.companies.get(15)!, isGone)
+  server.trap('whole_bin')
+  const gone = { updated_at: AT, updated_by: server.world.contacts.get(5)!.updated_by }
+  for await (const { items } of amo.contacts.deleted()) {
+    expect(items).toEqual([
+      { id: 5, ...gone },
+      { id: 6, ...gone },
+    ])
+  }
+  for await (const { items } of amo.companies.deleted({ id: [15] })) expect(items).toEqual([{ id: 15, ...gone }])
+  expect(server.requests.map(({ query }) => query.some((pair) => pair[1] === 'only_deleted'))).toEqual([
+    true,
+    false,
+    true,
+    false,
+  ])
+})
+
 test('tags: one name is one tag, colours belong to deals, contacts and companies share a list', async () => {
   const { server, amo } = await start()
   const deals = amo.tags('leads')

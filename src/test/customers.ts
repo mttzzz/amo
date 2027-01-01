@@ -170,7 +170,7 @@ export function listCustomers(ctx: Ctx): Reply {
     items,
     id: (customer) => customer.id,
     view: (customer) => customerView(ctx, customer, asked),
-    /* What amo ignores here (the responsible, the dates of change and of tasks, every order) is not in this table. */
+    /* What amo ignores here (the responsible, the date of tasks, every order) is not in this table. */
     filters: {
       id: ids((customer) => customer.id),
       name: (parts) => {
@@ -182,6 +182,10 @@ export function listCustomers(ctx: Ctx): Reply {
       created_by: (parts) =>
         parts.some(({ value }) => value === '0') ? () => true : ids<Customer>((customer) => customer.created_by)(parts),
       created_at: range((customer) => customer.created_at),
+      /* Told of an account with the paid filter; those without it pass it over. */
+      ...(ctx.world.account.is_api_filter_enabled && {
+        updated_at: range<Customer>((customer) => customer.updated_at),
+      }),
       next_date: range((customer) => customer.next_date),
       next_price: range((customer) => customer.next_price),
       custom_fields_values: customFields(fields) as unknown as Filter<Customer>,

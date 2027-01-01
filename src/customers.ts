@@ -19,6 +19,7 @@ import {
   officialFieldFilter,
   type Range,
   withinOf,
+  timeShape,
 } from './filters.ts'
 import { Draft, NAME_LIMIT, seconds, tagNames } from './inputs.ts'
 import { createLinks, type Linked, type Links, type Subscriber, subscribersOf } from './links.ts'
@@ -152,6 +153,9 @@ export interface CustomerListOptions {
   fields?: FieldQueries
   /** 250 by default, amo gives no more. */
   limit?: number
+  /** This page alone, by one request: for whoever keeps his place himself. It comes also when nothing on it is what was
+   *  asked (`count` tells how many there were), an empty one does not. */
+  page?: number
 }
 
 export interface Customers extends Links {
@@ -216,7 +220,7 @@ const MODE = 'PATCH /api/v4/customers/mode'
 const TIES_AT_ONCE = 250
 
 const users = z.union([whole, z.array(whole).readonly()]).optional()
-const time = z.strictObject({ from: z.int().optional(), to: z.int().optional() }).optional()
+const time = timeShape.optional()
 const listOptions = z.strictObject({
   with: z
     .array(z.enum(['contacts', 'companies', 'catalog_elements']))
@@ -238,13 +242,15 @@ const listOptions = z.strictObject({
     .optional(),
   fields: fieldQueries.optional(),
   limit: id.optional(),
+  page: id.optional(),
 })
 
 type Check = ItemCheck<Customer>
 type Query = { -readonly [K in keyof NonNullable<Parts['query']>]: NonNullable<Parts['query']>[K] }
 
 /* ASKED OF amo OR SORTED OUT HERE: one place for both, to move a filter when amo learns it. What amo obeys (seen with the
-   paid filter off) it is asked, and what comes back is checked; what it ignores is sorted out of what it gives. */
+   paid filter off) it is asked, and what comes back is checked; what it ignores is sorted out of what it gives. The moment
+   of change is both: an account with the paid filter obeys it, ours pass it over. */
 function filtersOf(options: z.infer<typeof listOptions>): { query: Query; asked: Check[]; ours: Check[] } {
   const { id: ids, name, status_id, created_by, created, next_date, next_price } = options
   checkQuery(LIST, options.query)
@@ -254,9 +260,9 @@ function filtersOf(options: z.infer<typeof listOptions>): { query: Query; asked:
     ...(status_id !== undefined && { 'filter[status_id][]': [status_id].flat() }),
     ...rangeQuery(LIST, 'created_at', created),
     ...rangeQuery(LIST, 'next_date', next_date),
+    ...rangeQuery(LIST, 'updated_at', options.updated),
   }
   /* Not asked of amo, and read as moments all the same: milliseconds would find nothing. */
-  rangeQuery(LIST, 'updated_at', options.updated)
   rangeQuery(LIST, 'closest_task_at', options.closestTask)
 
   const asked: (Check | undefined)[] = [
@@ -455,7 +461,7 @@ export function createCustomers(
 
   function pages<K extends CustomerWith>(options: CustomerListOptions & { with?: readonly K[] } = {}) {
     const { with: keys = [], ...rest }: { with?: readonly K[] } = options
-    const { limit, fields: queried, ...filters } = checked(LIST, listOptions, rest)
+    const { limit, page, fields: queried, ...filters } = checked(LIST, listOptions, rest)
     return run()
 
     async function* run(): AsyncGenerator<Page<Embedding<Customer, K>>, void, void> {
@@ -472,11 +478,12 @@ export function createCustomers(
         shape: shapeWith(keys),
         parts: { query: { ...withQuery(keys), ...query } },
         limit,
+        page,
         fits: kept.length === 0 ? undefined : (customer, slack) => kept.every((check) => check(customer, slack)),
       }
-      for await (const { items, rejected, hasNext } of pagesOf(buyers, request)) {
+      for await (const { items, rejected, ...told } of pagesOf(buyers, request)) {
         const sorted = items.filter((customer) => ours.every((check) => check(customer, 0)))
-        if (sorted.length > 0 || rejected.length > 0) yield { items: sorted, rejected, hasNext }
+        if (sorted.length > 0 || rejected.length > 0 || page !== undefined) yield { items: sorted, rejected, ...told }
       }
     }
   }

@@ -200,7 +200,7 @@ export function createOldLists(transport: Transport): OldLists {
       const wanted = isDeaf ? kept.filter((item) => item.updated_at >= (modifiedSince ?? 0)) : kept
       /* A page may come a little short although there is more; one at most half full is the last. */
       const hasNext = !isDeaf && elements.length > PAGE / 2
-      if (wanted.length > 0 || rejected.length > 0) yield { items: wanted, rejected, hasNext }
+      if (wanted.length > 0 || rejected.length > 0) yield { items: wanted, rejected, count: elements.length, hasNext }
       if (!hasNext) return
       const second = fresh.at(-1)!.at.updated_at
       if (second !== from) seen.clear()
