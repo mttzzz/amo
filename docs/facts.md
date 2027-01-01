@@ -210,6 +210,7 @@ Bodies of two technical accounts, caught whole (December 2026); one of each kind
 - In events (`with=note`) the texts of ordinary notes and of task results come with entities; those of service messages, sms and places do not, nor do task texts. A task and its result read by the task itself come as written. **Of a deleted card `with=note` gives the note by its `id` alone**, the text gone, in every page size (told: 22 of 341 notes): a later reading is poorer than an earlier one. A page of 250 events has every note opened as a page of 50 has (told).
 - A completed task may have a `result` without a text, `{ "text": null }`: 20 of 26,936 tasks of one month (told).
 - The list of the notes of all buyers never answers with any filter (not seen by ourselves; in an account with two buyers it did, in 1.2 s). The list of a kind of cards gives every type a key writes.
+- **amo stops giving some old letters** (notes of the type `amomail_message`), by their id and in the card alike, while the card lives and no event tells of it (told: about 2 % of the notes of contacts and of companies in a sample of every year, one of 12,000 of deals; those looked at were all letters, nearly all ten years old). The cause is not known.
 
 ## Tasks
 

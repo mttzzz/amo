@@ -192,7 +192,7 @@ for await (const { items, missing } of walk.byIds('leads', suspects)) {
 }
 ```
 
-`byIds` asks each id once, 250 a request (100 events, 50 incoming requests), gives a chunk at a time, asks twice before it says `missing`, tells nobody missing of a page that holds an element without an id, and fails if amo ignores the ids. Before a mass of records is marked gone, check it against the whole: more than a few hundred and a twentieth of all is a fault of amo, not a deletion. `amo.leads.deleted()` is the bin of the last month.
+`byIds` asks each id once, 250 a request (100 events, 50 incoming requests), gives a chunk at a time, asks twice before it says `missing`, tells nobody missing of a page that holds an element without an id, and fails if amo ignores the ids. Before a mass of records is marked gone, check it against the whole: more than a few hundred and a twentieth of all is a fault of amo, not a deletion. `amo.leads.deleted()` is the bin of the last month. **A letter that is `missing` need not have been deleted**: amo stops giving some old ones while their card lives ([`facts.md`](facts.md)), so a copy that is to keep them leaves notes of the type `amomail_message` out of what it marks as gone.
 
 Deals among the incoming requests are in the `leads` feed; the requests themselves are the `unsorted` feed, and one that is accepted or declined disappears from it. Notes of buyers are `notes:customers`.
 
