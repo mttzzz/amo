@@ -8,7 +8,7 @@ What is written to amo is what 1.1.0 writes, byte for byte.
 
 - **New: a page says whether there may be another**, `hasNext`, in every list.
 - **New: one page alone**, `page: 3`, of cards, buyers, notes, tasks, events and files, and the ends of a range as they were given, `updated: { from, to, exact: true }`: for a program that keeps its place itself. Every page tells its `count`, how many elements amo gave.
-- **New: a `budget` is told the host of a request**: `turn(priority, signal, host)`, `limited(host)`. One written for two arguments works as before.
+- **New: a `budget` is told the host of a request**: `turn(priority, signal, host)`, `limited(host)`. One written for two arguments works as before; one with a third parameter of its own has to keep it out of what it gives the library.
 - **Cured: a page whose every element is unreadable** is told as `rejected`, as one among others is. It failed the whole list: asked for by ids that is often one record, and it stopped the same program every time. Ten and more of them, and none readable, are still a failure: amo has changed.
 - **Cured: the bin of contacts and companies** in accounts where amo gives them whole and calls them not deleted: `contacts.deleted()` failed, `companies.deleted()` gave them as `rejected`.
 - **Cured: `roles.all({ with: ['users'] })`** gave the roles somebody has as unreadable.
