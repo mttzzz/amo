@@ -54,6 +54,10 @@ export interface Request {
   sent: number
 }
 
+/** Where the request goes, for an account that lives at `origin`. */
+export const urlOf = ({ address }: Request, origin: string): string =>
+  address.startsWith('/') ? `${origin}${address}` : address
+
 function bodyOf({ form, raw, body }: Parts, isPage?: boolean): { body?: RequestInit['body']; type?: string } {
   if (form) return { body: pairsOf(form) }
   /* To another host a browser asks leave before each part of a file, unless the part calls itself text; amo keeps the type
@@ -159,8 +163,8 @@ export async function exchange(
   let hasNoAccount = false
   let date: string | null = null
   let text = ''
-  const { address, init, isStream } = request
-  const url = address.startsWith('/') ? `${origin}${address}` : address
+  const { init, isStream } = request
+  const url = urlOf(request, origin)
   /* What goes wrong until the request leaves is no `unknown_outcome`: a signature that fails, a deadline that is over. */
   const headers = headersOf(options, request, url, key)
   signal?.throwIfAborted()

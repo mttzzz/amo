@@ -1,6 +1,6 @@
 import { z } from '#zod'
 
-import { everyOf } from '../pages.ts'
+import { chunksOf, everyOf } from '../pages.ts'
 import { afterWrite } from '../requests.ts'
 import { softObject } from '../shapes/soft.ts'
 import type { Transport } from '../transport.ts'
@@ -18,9 +18,6 @@ const LISTS: Readonly<Record<Listed, string>> = {
 
 /** A list of ids longer than this makes a longer address than is wise. */
 const IDS_AT_ONCE = 250
-
-export const chunksOf = <T>(items: readonly T[], size: number): T[][] =>
-  Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size))
 
 /** A write in parts, one after the other. From the second part on something is written: a failure is `unknown_outcome`. */
 export async function inTurn<T>(

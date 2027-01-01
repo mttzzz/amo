@@ -241,7 +241,7 @@ test('a section weighs little, and the checks of answers come without zod', asyn
   expect((await weigh('directory(createPage())')).kb).toBeLessThan(13.5)
   expect((await weigh('tasks(createPage())')).kb).toBeLessThan(13)
   expect((await weigh('leads(createPage())')).kb).toBeLessThan(25.5)
-  expect((await weigh('files(createPage())')).kb).toBeLessThan(18.5)
+  expect((await weigh('files(createPage())')).kb).toBeLessThan(19)
 })
 
 /* Newer than the oldest browsers amo's employees have (Chrome 109, Safari 16.4), or nothing of a browser at all. */

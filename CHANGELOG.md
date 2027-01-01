@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+Роботу: можно.
+
+- **New: a page says whether there may be another**, `hasNext`, in every list.
+- **New: a `budget` is told the host of a request**: `turn(priority, signal, host)`, `limited(host)`. One written for two arguments works as before.
+- **`/test`**: `unsorted.accept` with a stage of another pipeline takes the deal there, as amo does; it was refused.
+
 ## 1.1.0 (31.12.2026)
 
 Роботу: можно.

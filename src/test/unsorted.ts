@@ -241,13 +241,21 @@ export function acceptUnsorted(ctx: Ctx): Reply {
   const body = isObject(ctx.body) ? ctx.body : {}
   const errors: FieldError[] = []
   const user = chosenUser(ctx, body, errors)
-  const statusId = body.status_id ?? firstStatus(world.pipelines.get(record.pipeline_id)!).id
-  const status = statusOf(world, record.pipeline_id, statusId as number)
+  const statusId = Number(body.status_id ?? firstStatus(world.pipelines.get(record.pipeline_id)!).id)
+  /* A stage of another pipeline takes the deal there. 142 and 143 are in each: the request's own goes first. */
+  const pipeline_id = [record.pipeline_id, ...world.pipelines.keys()].find((id) => statusOf(world, id, statusId))
+  const status = pipeline_id === undefined ? undefined : statusOf(world, pipeline_id, statusId)
   if (!status || status.type === 1) fail(errors, 'NotSupportedChoice', 'status_id')
   if (errors.length > 0) return refused([{ request_id: '0', errors }])
 
   const before = { id: lead.status_id, pipeline_id: lead.pipeline_id }
-  Object.assign(lead, { status_id: status!.id, responsible_user_id: user, updated_at: now, updated_by: 0 })
+  Object.assign(lead, {
+    status_id: status!.id,
+    pipeline_id,
+    responsible_user_id: user,
+    updated_at: now,
+    updated_by: 0,
+  })
   settle(world, lead)
   dropUnsorted(world, lead.id)
   emit(world, 'lead_status_changed', { type: 'leads', id: lead.id }, now, {

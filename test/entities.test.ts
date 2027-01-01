@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { type Clients, createAmo, createBudget, type Lead, type Page, phonesOf } from '../src/index.ts'
 import { type Changed, changeMany, removeMany, removeOne, writeMany } from '../src/requests.ts'
 import { type AmoServer, startAmo } from '../src/test/index.ts'
-import { clientOf, json, ORIGIN } from './support.ts'
+import { clientOf, json, ORIGIN, refusalOf } from './support.ts'
 
 /* DEALS, CONTACTS, NOTES, TASKS AND INCOMING REQUESTS, as a form of a site uses them. */
 
@@ -465,6 +465,31 @@ test('an incoming request: added, found, accepted by nothing but its own way', a
   expect(await amo.unsorted.accept(uid)).toMatchObject({ lead_id })
   expect(await amo.unsorted.get(uid)).toBeNull()
   await expect(amo.unsorted.accept(uid)).rejects.toMatchObject({ kind: 'not_found' })
+})
+
+test('a request accepted into a stage of another pipeline goes over to it, without a stage it stays in its own', async () => {
+  const stages = (from: number) => ({
+    _embedded: { statuses: [{ id: from, type: 1 }, { id: from + 1 }, { id: from + 2 }, { id: 142 }, { id: 143 }] },
+  })
+  const { amo } = await start({
+    pipelines: [
+      { id: 1, is_main: true, ...stages(1000) },
+      { id: 2, ...stages(2000) },
+    ],
+  })
+  const accepted = async (uid: string, to?: { status_id: number }) => {
+    const request = await amo.unsorted.addForm({ ...form(uid), lead: { name: uid }, pipeline_id: 2 })
+    await amo.unsorted.accept(request.uid, to)
+    const lead = await amo.leads.get(request.lead_id ?? 0)
+    return [lead?.pipeline_id, lead?.status_id]
+  }
+  expect(await accepted('a', { status_id: 1002 })).toEqual([1, 1002])
+  expect(await accepted('b')).toEqual([2, 2001])
+  /* Every pipeline has one. */
+  expect(await accepted('c', { status_id: 142 })).toEqual([2, 142])
+  const refused = await amo.unsorted.addForm({ ...form('d'), lead: { name: 'd' }, pipeline_id: 2 })
+  expect((await refusalOf(amo.unsorted.accept(refused.uid, { status_id: 9 }))).faults[0]?.path).toBe('status_id')
+  expect(await amo.unsorted.get(refused.uid)).not.toBeNull()
 })
 
 test('a client who comes again keeps his card: his request is tied to it by its id', async () => {

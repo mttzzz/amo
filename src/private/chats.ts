@@ -151,7 +151,8 @@ export function createPageChats(transport: Transport): PageChats {
           throw new AmoError('unavailable', { operation: HISTORY, faults: [{ path: '', code: 'same_page' }] })
         }
         before = new Set(items.map((message) => message.id))
-        yield { items: fresh, rejected }
+        /* The host says nothing of the end: the next page is asked for until one brings nothing. */
+        yield { items: fresh, rejected, hasNext: true }
         offset += elements.length
       }
     },

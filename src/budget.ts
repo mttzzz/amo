@@ -5,11 +5,12 @@ export type Priority = 'high' | 'low'
 /** Whose turn it is to ask amo. Several programs on one key bring their own, over a common store. */
 export interface Budget {
   /** Asked before every attempt, repeats included. Resolves with 0 when the request may leave, or, when it is not
-   *  worth holding the caller, with the milliseconds to come back after. */
-  turn: (priority: Priority, signal?: AbortSignal) => Promise<number>
-  /** amo has answered 429. Waited for before anything is asked again: a budget in a database writes it down first. When that
-   *  fails, the 429 is told all the same. */
-  limited: () => Promise<void> | void
+   *  worth holding the caller, with the milliseconds to come back after. The library always names the `host` the request goes
+   *  to: of the account, of Drive, of the chats, of the mail. Whether they share the seven a second is yours to decide. */
+  turn: (priority: Priority, signal?: AbortSignal, host?: string) => Promise<number>
+  /** This `host` has answered 429. Waited for before anything is asked again: a budget in a database writes it down first. When
+   *  that fails, the 429 is told all the same. */
+  limited: (host?: string) => Promise<void> | void
 }
 
 /* amo counts by the second and says nothing of the rest of it, so after a refusal nobody asks for a second, and walks

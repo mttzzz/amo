@@ -90,8 +90,9 @@ export function cardFiles(transport: Transport, entity: FilesOf, id: number): Ca
     for (;;) {
       // oxlint-disable-next-line no-await-in-loop -- the next page is asked for when the caller has taken this one
       const answer = await transport.send(LIST, { path, query: { limit: PAGE_LIMIT, before_id } })
-      const { elements, hasNext } = readList('files', LIST, answer)
+      const { elements, hasNext: isNamed } = readList('files', LIST, answer)
       if (elements.length === 0) return
+      const hasNext = isNamed || elements.length > PAGE_LIMIT / 2
       const read = elements.map((element) => ({ element, item: cardFile.safeParse(element).data }))
       const items = read.flatMap(({ item }) => (item === undefined ? [] : [item]))
       const rejected = read.filter(({ item }) => item === undefined).map(({ element }) => element)
@@ -101,8 +102,8 @@ export function cardFiles(transport: Transport, entity: FilesOf, id: number): Ca
         const faults = [{ path: '_embedded.files', code: items.length === 0 ? 'unreadable' : 'same_page' }]
         throw new AmoError('unavailable', { operation: LIST, status: answer.status, faults })
       }
-      yield { items, rejected }
-      if (!hasNext && elements.length <= PAGE_LIMIT / 2) return
+      yield { items, rejected, hasNext }
+      if (!hasNext) return
       before_id = lowest
     }
   }

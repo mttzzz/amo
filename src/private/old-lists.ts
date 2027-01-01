@@ -198,9 +198,10 @@ export function createOldLists(transport: Transport): OldLists {
       if (!items.some((item) => request.fits(item))) throw failed('filter_ignored')
       const kept = items.filter((item) => request.fits(item))
       const wanted = isDeaf ? kept.filter((item) => item.updated_at >= (modifiedSince ?? 0)) : kept
-      if (wanted.length > 0 || rejected.length > 0) yield { items: wanted, rejected }
       /* A page may come a little short although there is more; one at most half full is the last. */
-      if (isDeaf || elements.length <= PAGE / 2) return
+      const hasNext = !isDeaf && elements.length > PAGE / 2
+      if (wanted.length > 0 || rejected.length > 0) yield { items: wanted, rejected, hasNext }
+      if (!hasNext) return
       const second = fresh.at(-1)!.at.updated_at
       if (second !== from) seen.clear()
       for (const { at } of fresh) if (at.updated_at === second) seen.add(at.id)

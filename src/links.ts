@@ -4,7 +4,7 @@ import { readAll, readBody, readList } from './answers.ts'
 import { mapByIds } from './by-ids.ts'
 import { AmoError, type Fault, isAmoError } from './errors.ts'
 import { Draft } from './inputs.ts'
-import { everyOf, pagesOf } from './pages.ts'
+import { chunksOf, everyOf, pagesOf } from './pages.ts'
 import { checked, checkId, placed } from './requests.ts'
 import { extra, softObject } from './shapes/soft.ts'
 import type { Answer, Transport } from './transport.ts'
@@ -417,10 +417,7 @@ export function createLinks(transport: Transport, owner: LinkOwner): Links {
       const all = [...new Set(cards)]
       for (const card of all) checkId(BULK, card)
       const found = new Map<number, Link[]>()
-      const chunks = Array.from({ length: Math.ceil(all.length / IDS_AT_ONCE) }, (_, index) =>
-        ofChunk(all.slice(index * IDS_AT_ONCE, (index + 1) * IDS_AT_ONCE), wanted, found),
-      )
-      await Promise.all(chunks)
+      await Promise.all(chunksOf(all, IDS_AT_ONCE).map(async (chunk) => ofChunk(chunk, wanted, found)))
       return found
     },
 

@@ -1,5 +1,5 @@
 import { AmoError } from './errors.ts'
-import type { Page, TimeRange } from './pages.ts'
+import { chained, chunksOf, type Page, type TimeRange } from './pages.ts'
 import { checkId } from './requests.ts'
 import { sorted } from './sorted.ts'
 
@@ -32,8 +32,7 @@ export async function mapByIds<T extends { id: number }>(
   const all = [...new Set(ids)]
   for (const id of all) checkId(operation, id)
   const found = new Map<number, T>()
-  const chunks = Array.from({ length: Math.ceil(all.length / IDS_AT_ONCE) }, async (_, index) => {
-    const chunk = all.slice(index * IDS_AT_ONCE, (index + 1) * IDS_AT_ONCE)
+  const chunks = chunksOf(all, IDS_AT_ONCE).map(async (chunk) => {
     let left = chunk.length
     for await (const { items, rejected } of listed(chunk)) {
       if (rejected.length > 0) {
@@ -69,8 +68,5 @@ export function pagesByIds<T, Options extends ByIds>(
   if (!id || id.length <= IDS_AT_ONCE) return listed(options)
   if (!isById) tooMany(operation, 'id')
   const ids = sorted(new Set(id), (a, b) => (direction === 'asc' ? a - b : b - a))
-  return (async function* chunks() {
-    for (let at = 0; at < ids.length; at += IDS_AT_ONCE)
-      yield* listed({ ...options, id: ids.slice(at, at + IDS_AT_ONCE) })
-  })()
+  return chained(chunksOf(ids, IDS_AT_ONCE), (some) => listed({ ...options, id: some }))
 }

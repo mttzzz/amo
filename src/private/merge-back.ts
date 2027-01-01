@@ -1,8 +1,8 @@
 import { AmoError } from '../errors.ts'
 import { cardFiles } from '../files/cards.ts'
+import { chunksOf } from '../pages.ts'
 import { sorted } from '../sorted.ts'
 import type { Transport } from '../transport.ts'
-import { chunksOf } from './cards.ts'
 import { type CardSnapshot, type Mergeable, snapshots } from './merge-card.ts'
 
 /* WRITES BACK WHAT AMO'S MERGE HAS DROPPED, by the official API: only what the kept card lacks, holds cut, or still holds

@@ -108,7 +108,8 @@ export interface Unsorted {
   get: (uid: string) => Promise<Incoming | null>
   /** The newest first. */
   pages: (options?: { category?: readonly (typeof CATEGORIES)[number][] }) => AsyncGenerator<Page<Incoming>, void, void>
-  /** Without a person the owner of the key becomes responsible, without a stage it is the first ordinary one. */
+  /** Without a person the owner of the key becomes responsible, without a stage it is the first ordinary one of the pipeline
+   *  the request lies in. **A stage of another pipeline takes the deal there**, without a word. */
   accept: (uid: string, to?: { user_id?: number; status_id?: number }) => Promise<Accepted>
   /** The deal goes to the bin. */
   decline: (uid: string, by?: { user_id?: number }) => Promise<void>

@@ -305,6 +305,21 @@ async function work(amo: Amo): Promise<Json> {
     positions: [{ entity_type: 2, field_name: 'name' }],
   })
   const written = await own.cardLook.get(pipeline.id)
+  /* A request of the first pipeline, accepted into a stage of this one. */
+  const now = Math.floor(Date.now() / 1000)
+  const metadata = { form_id: 'f', form_name: 'F', form_page: 'https://example.com', form_sent_at: now }
+  const request = await amo.unsorted.addForm({
+    source_name: 'LIB work',
+    source_uid: `lib-${now}`,
+    created_at: now,
+    lead: { name: 'LIB work' },
+    metadata,
+  })
+  await amo.unsorted.accept(request.uid, { status_id: stage.id })
+  const moved = request.lead_id === null ? null : await amo.leads.get(request.lead_id)
+  const acceptedElsewhere = [moved?.pipeline_id === pipeline.id, moved?.status_id === stage.id]
+  /* A pipeline with a deal in it is not removed. */
+  const dealsLeft = await own.remove('leads', moved ? [moved.id] : [])
   const two = await stages.createMany([{ name: 'LIB two', descriptions: [{ level: 'newbie', description: 'x' }] }])
   const described = await stages.all({ descriptions: true })
   const stageGone = [await stages.remove(two[0]!.id), await stages.remove(two[0]!.id)]
@@ -329,6 +344,8 @@ async function work(amo: Amo): Promise<Json> {
     'the field in its group': grouped,
     'the stage renamed': [renamed?.name, renamed?.color === stage.color, renamed?.sort === stage.sort],
     'the archive seen by the dictionary': archived,
+    'a request accepted into another pipeline': acceptedElsewhere,
+    'its deal removed': dealsLeft,
     'the places of the card': look?.positions.length,
     'the card of no pipeline': missingLook,
     'the main pipeline cannot be archived': await refusal(

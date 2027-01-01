@@ -10,7 +10,25 @@ export interface Page<T> {
   items: T[]
   /** Elements amo gave in a shape we cannot read, as they came. One of them does not spoil the page. */
   rejected: unknown[]
+  /** `false`: this is the last one. `true`: there may be more, and the next step of the loop asks for it. */
+  hasNext: boolean
 }
+
+/** The pages of several lists, as those of one. */
+export async function* chained<T, Part>(
+  parts: readonly Part[],
+  listed: (part: Part) => AsyncGenerator<Page<T>, void, void>,
+): AsyncGenerator<Page<T>, void, void> {
+  for (const [index, part] of parts.entries()) {
+    const isLast = index === parts.length - 1
+    // oxlint-disable-next-line no-await-in-loop -- one list after another, as the caller reads
+    for await (const page of listed(part)) yield isLast ? page : { ...page, hasNext: true }
+  }
+}
+
+/** Ids in chunks of so many to a request. */
+export const chunksOf = <T>(all: readonly T[], size: number): T[][] =>
+  Array.from({ length: Math.ceil(all.length / size) }, (_, index) => all.slice(index * size, (index + 1) * size))
 
 export interface ListRequest<T> {
   operation: string
@@ -37,8 +55,11 @@ export async function* pagesOf<T>(transport: Transport, request: ListRequest<T>)
     const query = { ...parts.query, limit, page }
     // oxlint-disable-next-line no-await-in-loop -- the next page is asked for when the caller has taken this one
     const answer = await transport.send(operation, { ...parts, query })
-    const { elements, hasNext } = readList(key, operation, answer)
+    const { elements, hasNext: isNamed } = readList(key, operation, answer)
     if (elements.length === 0) return
+    /* A page may come a little short and without `next` although there is more: seen with 249 of 250. So only one that is
+       at most half full is taken for the last; after a fuller one the next is asked for, until there is nothing. */
+    const hasNext = isNamed || elements.length > limit / 2
 
     const failed = (code: string): AmoError =>
       new AmoError('unavailable', { operation, status: answer.status, faults: [{ path: `_embedded.${key}`, code }] })
@@ -53,11 +74,8 @@ export async function* pagesOf<T>(transport: Transport, request: ListRequest<T>)
     /* A thing changed at this very moment may fall out of its filter; a page of strangers means that nobody has filtered. */
     if (fits && !all.some((item) => fits(item, 1))) throw failed('filter_ignored')
     const items = fits ? all.filter((item) => fits(item, 0)) : all
-    if (items.length > 0 || rejected.length > 0) yield { items, rejected }
-
-    /* A page may come a little short and without `next` although there is more: seen with 249 of 250. So only one that is
-       at most half full is taken for the last; after a fuller one the next is asked for, until there is nothing. */
-    if (!hasNext && elements.length <= limit / 2) return
+    if (items.length > 0 || rejected.length > 0) yield { items, rejected, hasNext }
+    if (!hasNext) return
   }
 }
 

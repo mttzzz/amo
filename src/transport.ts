@@ -1,7 +1,7 @@
 import type { Budget, Priority } from './budget.ts'
 import { AmoError, type AmoErrorKind } from './errors.ts'
 import { orGiveUp, sleep } from './time.ts'
-import { exchange, type Held, type Request, requestOf, TIMEOUT_MS } from './wire.ts'
+import { exchange, type Held, type Request, requestOf, TIMEOUT_MS, urlOf } from './wire.ts'
 
 /** A key, or a key and where its account lives now: an account may change its address, and the client follows. */
 export type AccountKey = string | { key: string; origin: string }
@@ -174,9 +174,9 @@ export function createTransport(options: TransportOptions): Transport {
   const present = async (): Promise<Held> => held(await orGiveUp(Promise.resolve(tokens.get()), signal))
   const keyNow = async (request: Request): Promise<Held> => (request.isKeyless ? held('') : present())
 
-  async function heardLimit(): Promise<void> {
+  async function heardLimit(host: string): Promise<void> {
     try {
-      await orGiveUp(Promise.resolve(budget.limited()), signal)
+      await orGiveUp(Promise.resolve(budget.limited(host)), signal)
     } catch {
       /* The 429 itself is what the caller has to hear. */
     }
@@ -184,8 +184,9 @@ export function createTransport(options: TransportOptions): Transport {
 
   async function attempt(request: Request, by: Held, number: number): Promise<Answer> {
     const { operation } = request
+    const { host } = new URL(urlOf(request, by.origin))
     const queuedAt = performance.now()
-    const comeBackMs = await budget.turn(priority, signal)
+    const comeBackMs = await budget.turn(priority, signal, host)
     if (comeBackMs > 0) throw new AmoError('limited', { operation, retryAfterMs: comeBackMs })
     const startedAt = performance.now()
     request.sent += 1
@@ -200,7 +201,7 @@ export function createTransport(options: TransportOptions): Transport {
       return answer
     } catch (error) {
       if (error instanceof AmoError) {
-        if (error.kind === 'limited') await heardLimit()
+        if (error.kind === 'limited') await heardLimit(host)
         tell(observe, seen(error.status, error.kind))
       } else tell(observe, seen(undefined, 'given_up'))
       throw error
@@ -230,7 +231,7 @@ export function createTransport(options: TransportOptions): Transport {
    *  an account closed for too many requests. */
   async function ofAccount({ kind, status, movedTo, retryAfterMs }: AmoError, operation: string): Promise<AmoError> {
     if (kind !== 'forbidden') return new AmoError(kind, { operation, status, movedTo, retryAfterMs })
-    await heardLimit()
+    await heardLimit(new URL(home).host)
     return new AmoError('blocked', { operation, status, retryAfterMs: BLOCKED_MS })
   }
 

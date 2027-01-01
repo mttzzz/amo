@@ -444,12 +444,14 @@ export function createAmojo(options: AmojoOptions): Amojo {
             throw new AmoError('unavailable', { operation: HISTORY, faults: [{ path: 'messages', code: 'same_page' }] })
           firstBefore = first
           const read = messages.map((element) => ({ element, item: historyMessageShape.safeParse(element).data }))
+          /* A page may come a little short although there is more, as lists of amo do (`pages.ts`). */
+          const hasNext = messages.length > HISTORY_PAGE / 2
           yield {
+            hasNext,
             items: read.flatMap(({ item }) => (item === undefined ? [] : [item])),
             rejected: read.filter(({ item }) => item === undefined).map(({ element }) => element),
           }
-          /* A page may come a little short although there is more, as lists of amo do (`pages.ts`). */
-          if (messages.length <= HISTORY_PAGE / 2) return
+          if (!hasNext) return
         }
       },
     }

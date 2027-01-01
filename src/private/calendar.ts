@@ -225,7 +225,7 @@ export function createCalendar(transport: Transport): (options: CalendarOptions)
       if (!items.every((task) => isAsked(date, task)) || !(await standAsAsked(items))) {
         throw new AmoError('unavailable', { operation: DAY, faults: [{ path: date, code: 'filter_ignored' }] })
       }
-      yield { day: date, items, rejected }
+      yield { day: date, items, rejected, hasNext: date < to }
     }
   }
 }

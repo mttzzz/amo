@@ -98,6 +98,7 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - **A contact or a company that is there goes in by its `id`** (`_embedded.contacts: [{ id }]`, of a form and of a call): the deal is tied to it, it stays as it is (a name beside the id is not looked at), and a decline does not touch it. One that is not there: 400 «Can not found linked entities by id», nothing is made. Two contacts: 400 `TooMany`. The answer to the creation names the contact and leaves the company out, tied though it is.
 - Accepted or declined, a request is gone: `GET` 204, a second `accept` 404 «Unsorted not found». A declined one leaves a deal in the bin.
 - `accept` and `decline` take no body at all, too.
+- **`accept` with a stage of another pipeline is no refusal: the deal goes over to that pipeline** (measured both ways, January 2027). 142 is that of the request's own pipeline. Without a stage it is the first ordinary one of its own. A stage that is nowhere is 400 `NotSupportedChoice`, `pipeline_id` beside it 400 `FieldNotExpected`; the request stays where it was.
 - `form_id`, `source_name` and `source_uid` hold 255 characters, longer is refused; `form_name`, `form_page` and `referer` took 300. `ip` has to be an address.
 
 ## Keys and addresses

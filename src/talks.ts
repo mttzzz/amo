@@ -2,7 +2,7 @@ import { z } from '#zod'
 
 import { readAll, readList } from './answers.ts'
 import { AmoError, isAmoError } from './errors.ts'
-import { inRange, type Page, pagesOf, rangeQuery, type TimeRange } from './pages.ts'
+import { chained, chunksOf, inRange, type Page, pagesOf, rangeQuery, type TimeRange } from './pages.ts'
 import { checked, checkId, getNamed, writeOne } from './requests.ts'
 import { links as cardRefs, selfLinks } from './shapes/common.ts'
 import { extra, softObject } from './shapes/soft.ts'
@@ -141,10 +141,9 @@ export function createTalks(transport: Transport): Talks {
     /* Nobody asked for is nobody found. */
     if (talkIds?.length === 0 || contactIds?.length === 0) return
     const contacts = contactIds && new Set(contactIds)
-    for (let from = 0; from < (talkIds?.length ?? 1); from += TALKS_AT_ONCE) {
-      const some = talkIds?.slice(from, from + TALKS_AT_ONCE)
+    yield* chained(talkIds ? chunksOf(talkIds, TALKS_AT_ONCE) : [undefined], (some) => {
       const talks = some && new Set(some)
-      yield* pagesOf(transport, {
+      return pagesOf(transport, {
         operation: LIST,
         key: 'talks',
         shape: talkShape,
@@ -165,7 +164,7 @@ export function createTalks(transport: Transport): Talks {
           (entity_type === undefined || talk.entity_type === entity_type) &&
           !(only_in_work && talk.is_in_work === false),
       })
-    }
+    })
   }
   return {
     pages,

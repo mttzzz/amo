@@ -474,9 +474,9 @@ export function createCustomers(
         limit,
         fits: kept.length === 0 ? undefined : (customer, slack) => kept.every((check) => check(customer, slack)),
       }
-      for await (const { items, rejected } of pagesOf(buyers, request)) {
+      for await (const { items, rejected, hasNext } of pagesOf(buyers, request)) {
         const sorted = items.filter((customer) => ours.every((check) => check(customer, 0)))
-        if (sorted.length > 0 || rejected.length > 0) yield { items: sorted, rejected }
+        if (sorted.length > 0 || rejected.length > 0) yield { items: sorted, rejected, hasNext }
       }
     }
   }

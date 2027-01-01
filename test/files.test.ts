@@ -717,7 +717,10 @@ describe('what amo has ignored is seen', () => {
   })
 
   test('in a count and in the room files take, which look like any other number', async () => {
-    const { server, files } = await start(SHELF)
+    /* The client holds a preset against the real clock, so these files are old by it on any day. */
+    const { server, files } = await start({
+      drive: { files: [file('offer.pdf', 'aaaaaaaaaa', today - 40 * day), file('photo.jpg', 'bb', today - 40 * day)] },
+    })
     expect([await files.count({ name: 'offer.pdf' }), (await files.quota({ name: 'offer.pdf' })).used]).toEqual([1, 10])
     server.trap('filters_ignored')
     expect(await faultOf(files.count({ name: 'none.pdf' }))).toBe('unavailable filter_ignored')

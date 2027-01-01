@@ -3,6 +3,8 @@ export interface Page<T> {
   items: T[]
   /** Elements amo gave in a shape we cannot read, as they came. One of them does not spoil the page. */
   rejected: unknown[]
+  /** `false`: this is the last one. `true`: there may be more, and the next step of the loop asks for it. */
+  hasNext: boolean
 }
 export interface TimeRange {
   /** Seconds, both ends included. */

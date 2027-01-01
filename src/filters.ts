@@ -3,7 +3,16 @@ import { z } from '#zod'
 import { readBody } from './answers.ts'
 import type { Directory, FieldEncoder } from './directory.ts'
 import { AmoError, type Fault, isAmoError } from './errors.ts'
-import { inRange, type ListRequest, type Page, pagesOf, rangeQuery, type TimeRange } from './pages.ts'
+import {
+  chained,
+  chunksOf,
+  inRange,
+  type ListRequest,
+  type Page,
+  pagesOf,
+  rangeQuery,
+  type TimeRange,
+} from './pages.ts'
 import { checked } from './requests.ts'
 import type { EntityType, FieldsOf, FilledField } from './shapes/common.ts'
 import type { Field } from './shapes/setup.ts'
@@ -526,7 +535,11 @@ async function* inOrder<T extends Filterable>(
   items.sort((a, b) => (a[order] - b[order] || a.id - b.id) * sign)
   const size = Math.min(limit, AT_ONCE)
   for (let from = 0; from < Math.max(items.length, rejected.length > 0 ? 1 : 0); from += size) {
-    yield { items: items.slice(from, from + size), rejected: from === 0 ? rejected : [] }
+    yield {
+      items: items.slice(from, from + size),
+      rejected: from === 0 ? rejected : [],
+      hasNext: from + size < items.length,
+    }
   }
 }
 
@@ -592,15 +605,12 @@ export async function* cardPages<T extends Filterable>(
   const sign = options.direction === 'desc' ? -1 : 1
   named.sort((a, b) => (a - b) * sign)
 
+  const listed = (some: number[]) => pagesOf(transport, request({ 'filter[id][]': some }, checks))
   /* The page may have said more than was asked; an empty page of the official list is no sign of anything here. */
   async function* read(): AsyncGenerator<Page<T>, void, void> {
-    for (let from = 0; from < named.length; from += AT_ONCE) {
-      const more = { 'filter[id][]': named.slice(from, from + AT_ONCE) }
-      // oxlint-disable-next-line no-await-in-loop -- one request of ids after another, as the caller reads
-      for await (const { items, rejected } of pagesOf(transport, request(more, checks))) {
-        const fitting = items.filter((card) => fieldChecks.every((check) => check(card, 0)))
-        if (fitting.length > 0 || rejected.length > 0) yield { items: fitting, rejected }
-      }
+    for await (const { items, rejected, hasNext } of chained(chunksOf(named, AT_ONCE), listed)) {
+      const fitting = items.filter((card) => fieldChecks.every((check) => check(card, 0)))
+      if (fitting.length > 0 || rejected.length > 0) yield { items: fitting, rejected, hasNext }
     }
   }
   /* The named cards come 250 a request, so any other order than by id is ours to make, of all of them. */
