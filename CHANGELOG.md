@@ -7,7 +7,7 @@
 - **New: a page says whether there may be another**, `hasNext`, in every list.
 - **New: a `budget` is told the host of a request**: `turn(priority, signal, host)`, `limited(host)`. One written for two arguments works as before.
 - **Cured: a page whose every element is unreadable** is told as `rejected`, as one among others is. It failed the whole list: asked for by ids that is often one record, and it stopped the same program every time. Ten and more of them, and none readable, are still a failure: amo has changed.
-- **`/test`**: `unsorted.accept` with a stage of another pipeline takes the deal there, as amo does; it was refused. `bad_element` spoils an event too.
+- **`/test`**: `unsorted.accept` with a stage of another pipeline takes the deal there, as amo does; it was refused. `bad_element` spoils an event too. New trap `request_stays`: an incoming request still listed although its deal has moved on, as living accounts have shown.
 
 ## 1.1.0 (31.12.2026)
 

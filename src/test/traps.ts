@@ -259,6 +259,17 @@ export const TRAPS = {
       return { status: 202 }
     },
   },
+  request_stays: {
+    does: 'Does the write, and leaves the record of an incoming request in the list although its deal has moved on.',
+    met: 'Living accounts, told by two programs: a form still listed whose deal stood in 142. The cause is not known.',
+    answer: ({ method, work, ctx }) => {
+      if (method === 'GET') return undefined
+      const before = [...ctx.world.unsorted]
+      const reply = work()
+      for (const [uid, record] of before) ctx.world.unsorted.set(uid, record)
+      return reply
+    },
+  },
   key_refused_here: {
     does: 'Answers 401 «Access denied.» to the method it is set on; the key is good, `GET /api/v4/account` opens to it.',
     met: '`POST /api/v4/short_links` of a working integration, a dozen times in half a year; the cause was never found.',

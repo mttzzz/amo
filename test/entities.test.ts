@@ -494,6 +494,16 @@ test('a request accepted into a stage of another pipeline goes over to it, witho
   expect(await amo.unsorted.get(refused.uid)).not.toBeNull()
 })
 
+test('a request that stays in the list after its deal has gone is told by the stage of the deal', async () => {
+  const { amo, server } = await start()
+  const { uid, lead_id } = await amo.unsorted.addForm(form('request-1'))
+  server.trap('request_stays', { times: 1 })
+  await amo.leads.update(lead_id ?? 0, { status_id: 142 })
+  const lead = await amo.leads.get(lead_id ?? 0)
+  expect(await amo.unsorted.get(uid)).not.toBeNull()
+  expect([lead?.status_id, lead && (await amo.directory.isIncoming(lead))]).toEqual([142, false])
+})
+
 test('a client who comes again keeps his card: his request is tied to it by its id', async () => {
   const { amo, server } = await start()
   const [contact, company] = [

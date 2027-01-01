@@ -280,6 +280,11 @@ export declare const TRAPS: {
         }
       | undefined
   }
+  request_stays: {
+    does: string
+    met: string
+    answer: ({ method, work, ctx }: Turn) => Reply | undefined
+  }
   key_refused_here: {
     does: string
     met: string
