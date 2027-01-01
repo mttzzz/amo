@@ -141,6 +141,7 @@ What the reference does not say, or says otherwise. Every line was seen on a liv
 - **Drive in amo's own page** takes neither cookies nor a key: `POST /ajax/v4/files/issue_token` answers `{ token }` (claims `exp`, `account_id`, `user_id`, four hours), which Drive takes in `X-Auth-Token`; as `Bearer` it is 401, and so is any bad token, with the CORS headers a page needs to read it. A browser may send Drive only `Content-Length`, `Content-Type`, `X-Auth-Token` and `Authorization`: not `X-Requested-With`. A part typed `text/plain` goes without a preflight and keeps the type of the session. The token of a person is held to the quota (402), and the employee needs no right of an integration.
 - `GET /api/v4/files/links?uuid[]=…` (in no reference): the cards of up to 200 files, those without cards left out; 201 are 400, `uuid=a,b` finds nothing.
 - **A field of the type `file`** takes exactly one `{ value: { file_uuid } }`: name, size and main version amo takes from the file and ignores what is written there, another version too. Of a uuid of no file it keeps what was sent, 200. Read back with `is_deleted`. Over a value it holds, a uuid it does not know keeps the name and size of the one before. Seen once: the first value of a file was kept with an empty name and size 0; written again it was whole.
+- **Drive lists some files late**, by minutes at least (told: 17 of 431 files of three months never came into a window of `updated_at` that had been read once). Whoever follows it by time reads a stretch back now and then.
 
 ## Sources and buttons
 
@@ -395,6 +396,7 @@ Where amo has two ways to one thing. Measured in December 2026 on technical acco
 - The chats take **an empty text** (an empty message in the chat) and an unknown `source.external_id` (without a word of it). A message with `msec_timestamp` three hours back stands in `history` by that time. All of this measured by a program with a channel, on `silent` messages, December 2026.
 - The signature of a chat hook (`X-Signature`): told by a program with a living channel, four hooks of four did not match over the raw body; since it takes the body without the blanks at its ends as well, three of three match (December 2026). `readHook` takes both.
 - A chat history that passes over `offset` repeats one page for ever, an empty chat is 204. A thread of mail asked without parameters gives 10 letters; a closed mailbox is 403, a removed thread 404 or 410. A page of messages that is not full is the last one (told, tens of thousands of chats).
+- A letter may stand in a thread without a note on any card (told: in 1 of 40 threads read whole): whoever finds letters by notes never hears of it.
 - A form or a call of a known client that reaches amo by its own telephony or forms may go straight to «taken from incoming» (`created_by` 0), never shown among the requests.
 - amo dates the event of a letter by the letter and adds it later: it lands behind every window already read (see Events).
 - An event of a changed responsible person with empty `value_before` and `value_after` (once in years); now and then a move between stages leaves no event.

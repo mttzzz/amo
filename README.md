@@ -3,7 +3,7 @@
 A TypeScript client for amoCRM and Kommo, and a test server that misbehaves the way amo does. It covers the official API of both references, the addresses amo's own page uses, Drive, the chats, sign-in of integrations and the reading of whole large accounts. Bun and Node, no framework, no database, no environment; `zod` is the only dependency.
 
 ```sh
-bun add github:mttzzz/amo#v1.1.0
+bun add github:mttzzz/amo#v1.2.0
 ```
 
 ```ts

@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 (01.01.2027)
 
 Роботу: можно.
+
+What is written to amo is what 1.1.0 writes, byte for byte.
 
 - **New: a page says whether there may be another**, `hasNext`, in every list.
 - **New: one page alone**, `page: 3`, of cards, buyers, notes, tasks, events and files, and the ends of a range as they were given, `updated: { from, to, exact: true }`: for a program that keeps its place itself. Every page tells its `count`, how many elements amo gave.
