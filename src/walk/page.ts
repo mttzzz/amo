@@ -4,6 +4,7 @@ import { z } from '#zod'
 
 import { readList } from '../answers.ts'
 import { AmoError } from '../errors.ts'
+import { ALL_BAD } from '../pages.ts'
 import type { Parts, Transport } from '../transport.ts'
 
 /** An element in a shape nobody can read, as it came, and its id when it has one. */
@@ -34,9 +35,6 @@ export interface Sheet<T> {
 const id = z.union([z.int(), z.string()])
 /* An incoming request is known by its `uid`. */
 const identified = z.looseObject({ id: id.optional().catch(undefined), uid: id.optional().catch(undefined) })
-
-/* A page of at least so many of which none can be read is a changed amo, not some bad elements. */
-const ALL_BAD = 10
 
 export async function readSheet<T>(
   transport: Transport,

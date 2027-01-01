@@ -5,10 +5,13 @@ import { AmoError } from './errors.ts'
 import type { Parts, Transport } from './transport.ts'
 
 const PAGE_LIMIT = 250
+/** A page of at least so many of which none can be read is a changed amo, not some bad elements. Fewer of them are told as
+ *  `rejected`: asked for by ids, or within minutes, one bad element is often the whole page, and would hold up the others. */
+export const ALL_BAD = 10
 
 export interface Page<T> {
   items: T[]
-  /** Elements amo gave in a shape we cannot read, as they came. One of them does not spoil the page. */
+  /** Elements amo gave in a shape we cannot read, as they came. They do not spoil the page, and may be all there is on it. */
   rejected: unknown[]
   /** `false`: this is the last one. `true`: there may be more, and the next step of the loop asks for it. */
   hasNext: boolean
@@ -70,9 +73,9 @@ export async function* pagesOf<T>(transport: Transport, request: ListRequest<T>)
     const read = elements.map((element) => ({ element, item: shape.safeParse(element).data }))
     const rejected = read.filter(({ item }) => item === undefined).map(({ element }) => element)
     const all = read.flatMap(({ item }) => (item === undefined ? [] : [item]))
-    if (all.length === 0) throw failed('unreadable')
+    if (all.length === 0 && rejected.length >= ALL_BAD) throw failed('unreadable')
     /* A thing changed at this very moment may fall out of its filter; a page of strangers means that nobody has filtered. */
-    if (fits && !all.some((item) => fits(item, 1))) throw failed('filter_ignored')
+    if (fits && all.length > 0 && !all.some((item) => fits(item, 1))) throw failed('filter_ignored')
     const items = fits ? all.filter((item) => fits(item, 0)) : all
     if (items.length > 0 || rejected.length > 0) yield { items, rejected, hasNext }
     if (!hasNext) return

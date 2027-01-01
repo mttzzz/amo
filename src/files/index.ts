@@ -278,7 +278,7 @@ async function mustBeFiltered(host: Transport, filter: z.output<typeof filterSha
   const fits = fitting(filter)
   const request = { ...listOf(filter), limit: LOOKED_AT, fits: undefined }
   for await (const { items } of pagesOf(host, request)) {
-    if (!items.every((file) => fits(file))) {
+    if (items.length === 0 || !items.every((file) => fits(file))) {
       const faults = [{ path: '_embedded.files', code: 'filter_ignored' }]
       throw new AmoError('unavailable', { operation: LIST, faults })
     }

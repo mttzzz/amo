@@ -94,7 +94,7 @@ const remove = server.trap('empty_200', { on: 'GET /api/v4/leads', times: 1 })
 | `try_again`                               | 400 «Возникла системная ошибка…»                                                                              |
 | `file_not_found`                          | 404 «File not found.» as JSON, though the thing is there; nothing done                                        |
 | `no_words`                                | 400 with an empty body; nothing done                                                                          |
-| `no_list`, `bad_element`                  | a list is missing, or one `id` in it is a string (`id: 'missing'`: absent)                                    |
+| `no_list`, `bad_element`                  | a list is missing, or one `id` in it is a string, of an event a number (`id: 'missing'`: absent)              |
 | `short_page`, `foreign_next`, `same_page` | a short page without `next`, `next` on a foreign host, `page` ignored                                         |
 | `filters_ignored`                         | everything is returned                                                                                        |
 | `accepted_202`                            | a write answers 202 and is never done; `done: 'later'`: after the next request                                |

@@ -256,7 +256,9 @@ test('an answer that is not what was asked for is a failure, never «nothing fou
   const unavailable = { kind: 'unavailable' }
   for (const trap of ['no_list', 'null_200', 'bad_element'] as const) {
     const remove = server.trap(trap)
-    await expect(idsOf(once.leads.pages())).rejects.toMatchObject(unavailable)
+    /* A page tells of a bad element by itself (`rejected`). */
+    if (trap === 'bad_element') expect((await once.leads.pages().next()).value?.rejected).toHaveLength(1)
+    else await expect(idsOf(once.leads.pages())).rejects.toMatchObject(unavailable)
     await expect(once.leads.byIds([1])).rejects.toMatchObject(unavailable)
     remove()
   }

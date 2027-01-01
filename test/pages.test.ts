@@ -120,6 +120,46 @@ test('buyers, files of a card, the old lists, a chat and a calendar say it too',
   ])
 })
 
+test('bad elements alone on a page are told and hold nobody up, ten of them are a changed amo', async () => {
+  const bad = (count: number) =>
+    clientOf({ fetch: async () => json({ _embedded: { tasks: ids(count).map((id) => ({ id, text: 5 })) } }) })
+  const pages = await Array.fromAsync(bad(9).tasks.pages({ id: ids(9) }))
+  expect(pages).toMatchObject([{ items: [], hasNext: false }])
+  expect(pages[0]?.rejected).toHaveLength(9)
+  /* Of a list by time too: an exchange that asks for the last minutes would stand still until somebody writes more. */
+  expect(await Array.fromAsync(bad(1).tasks.pages({ updated: { from: T } }))).toMatchObject([{ rejected: [{ id: 1 }] }])
+  expect(
+    (
+      await refusalOf(
+        bad(10)
+          .tasks.pages({ id: ids(10) })
+          .next(),
+      )
+    ).faults[0]?.code,
+  ).toBe('unreadable')
+  /* Where a caller gets no `rejected`, one of them is a failure as before. */
+  expect((await refusalOf(bad(1).leads.byIds([1]))).kind).toBe('unavailable')
+
+  const { server, amo } = await start({
+    events: [{ type: 'lead_added', entity_type: 'lead', entity_id: 1 }],
+    leads: [{ id: 1 }],
+    drive: { files: [{ name: 'a.txt' }] },
+  })
+  server.trap('bad_element')
+  const [events] = await Array.fromAsync(amo.events.pages())
+  expect([events?.items, events?.rejected.length]).toEqual([[], 1])
+  /* A file nobody can read does not prove that Drive has filtered, and the count would be that of all. */
+  const spoilt = createFiles(
+    clientOf({
+      fetch: async (url, init) =>
+        new URL(url).pathname === '/v1.0/files'
+          ? json({ _embedded: { files: [{ uuid: 5 }] } })
+          : server.fetch(url, init),
+    }),
+  )
+  expect((await refusalOf(spoilt.count({ name: 'a.txt' }))).faults[0]?.code).toBe('filter_ignored')
+})
+
 test('a budget is told the host of every request and of every 429', async () => {
   const turns: string[] = []
   const limited: string[] = []

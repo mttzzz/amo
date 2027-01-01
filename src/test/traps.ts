@@ -236,7 +236,7 @@ export const TRAPS = {
     },
   },
   bad_element: {
-    does: 'Gives one element of a list in a broken shape: its `id` a string or missing.',
+    does: 'Gives one element of a list in a broken shape: its `id` a string (of an event a number) or missing.',
     met: 'One malformed record among thousands: the rest of the page is good.',
     answer: ({ work, settings }) => {
       const reply = work()
@@ -245,7 +245,7 @@ export const TRAPS = {
       const place = found.items.length >> 1
       const element = found.items[place] as Record<string, unknown>
       const { id, ...rest } = element
-      const broken = settings.id === 'missing' ? rest : { ...rest, id: String(id) }
+      const broken = settings.id === 'missing' ? rest : { ...rest, id: typeof id === 'number' ? String(id) : 0 }
       const items = found.items.with(place, broken)
       return { ...reply, json: { ...found.json, _embedded: { ...found.embedded, [found.list]: items } } }
     },
