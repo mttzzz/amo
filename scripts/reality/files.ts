@@ -1,4 +1,4 @@
-import { createFiles, type DriveFile, fileValue } from '../../src/files/index.ts'
+import { createFiles, type DriveFile, fileValue, type Piece } from '../../src/files/index.ts'
 import type { Amo } from '../../src/index.ts'
 import { first, type Json, refusal, type Reply, type Section, type Side, type Tell, until } from './side.ts'
 
@@ -421,6 +421,18 @@ async function work(amo: Amo): Promise<Json> {
   const streamed = await files.upload(stream(), { file_name: `${MARK} stream.txt`, file_size: bytes.length })
   const read = async (file: DriveFile) => (await (await files.download(file))?.text())?.length
   told.uploaded = [sizes, whole.size, streamed.size, await read(whole), await read(streamed)]
+  const piece = async (range: Piece) => {
+    const response = await files.download(whole, { range })
+    return [response?.status, response?.headers.get('content-range'), (await response?.arrayBuffer())?.byteLength]
+  }
+  const end = bytes.length
+  told.pieces = [
+    await piece({ from: 2, to: 4 }),
+    await piece({ from: end - 3, to: end + 9 }),
+    await piece({ from: end - 5 }),
+    await piece({ last: 7 }),
+    await refusal(piece({ from: end })),
+  ]
   const newer = await files.upload(new Blob(['new'], { type: 'text/markdown' }), {
     file_name: `${MARK} library.md`,
     file_uuid: whole.uuid,

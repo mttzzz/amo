@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+Роботу: можно.
+
+- **New: a piece of a file**, `files.download(file, { range: { from, to } })` or `{ last }`: a player asks a film in pieces. The test server gives them as amo does, from the link and from the storage behind it.
+
 ## 1.2.0 (01.01.2027)
 
 Роботу: можно.

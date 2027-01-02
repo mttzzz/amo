@@ -160,6 +160,8 @@ export function createAccount(options: AccountOptions = {}): AccountInside {
       firstPage: false,
       renamed: traps.some((trap) => trap.name === 'renamed'),
       modifiedSince: since(headers['if-modified-since']),
+      range: headers.range,
+      takesGzip: /\bgzip\b/u.test(headers['accept-encoding'] ?? ''),
     }
     const handle = (): Reply => {
       const signedIn = signIn.answer(ctx, method, headers)

@@ -610,13 +610,32 @@ export function restoreFiles(ctx: Ctx): Reply {
 
 /* DOWNLOAD: no key, the link is the permission. */
 
-function bytesOf(version: DriveRecordVersion): Reply {
-  const name = encodeURIComponent(fullName(version))
+/** The whole, or the piece `range` asks for: one piece alone, two at once come as the whole file. Of a piece beyond the end the
+ *  link tells how long the file is, the storage behind it does not; an end before its beginning the storage passes over.
+ *  Plain texts and JSON the link compresses for whoever takes that (here it does not), and then gives no pieces. */
+function bytesOf({ range = '', takesGzip }: Ctx, version: DriveRecordVersion, isStorage = false): Reply {
+  const type = version.mime_type || 'application/octet-stream'
+  const disposition = `attachment; filename*=utf-8''${encodeURIComponent(fullName(version))}`
+  const headers = { 'content-disposition': disposition, 'accept-ranges': 'bytes' }
+  const { content } = version
+  const { from = '', to = '' } = /^bytes=(?<from>\d*)-(?<to>\d*)$/u.exec(range)?.groups ?? {}
+  const first = from === '' ? Math.max(content.length - Number(to), 0) : Number(from)
+  const last = from === '' || to === '' ? content.length - 1 : Math.min(Number(to), content.length - 1)
+  const isBackwards = from !== '' && to !== '' && Number(to) < Number(from)
+  const isWhole = takesGzip && !isStorage && /^(?:text\/plain|application\/json)\b/u.test(type)
+  if (isWhole || (from === '' && to === '') || (isBackwards && isStorage))
+    return { status: 200, type, bytes: content, headers }
+  if (isBackwards || first >= content.length) {
+    if (isStorage) return { status: 416, type: 'application/xml', raw: '<Error><Code>InvalidRange</Code></Error>' }
+    const html = '<html><head><title>416 Requested Range Not Satisfiable</title></head></html>'
+    return { status: 416, html, headers: { 'content-range': `bytes */${content.length}` } }
+  }
+  const piece = `bytes ${first}-${last}/${content.length}`
   return {
-    status: 200,
-    type: version.mime_type || 'application/octet-stream',
-    bytes: version.content,
-    headers: { 'content-disposition': `attachment; filename*=utf-8''${name}` },
+    status: 206,
+    type,
+    bytes: content.subarray(first, last + 1),
+    headers: { ...headers, 'content-range': piece },
   }
 }
 
@@ -626,7 +645,7 @@ export function download(ctx: Ctx): Reply {
   const file = living(ctx, uuid)
   const version = file && (tail.length > 1 ? file.versions.find((one) => one.uuid === tail[0]) : mainOf(file))
   if (!version) return notFound()
-  if (tail.length > 2 || ctx.now - version.created_at < FRESH_S) return bytesOf(version)
+  if (tail.length > 2 || ctx.now - version.created_at < FRESH_S) return bytesOf(ctx, version)
   const location = `${ctx.origin}/storage/${version.uuid}?expires=${ctx.now + SIGNED_S}`
   return { status: 301, headers: { location, 'cache-control': 'no-store' } }
 }
@@ -639,7 +658,7 @@ export function storage(ctx: Ctx): Reply {
   const version = [...ctx.world.drive.files.values()]
     .flatMap((file) => file.versions)
     .find((one) => one.uuid === ctx.params[0])
-  return version ? bytesOf(version) : notFound()
+  return version ? bytesOf(ctx, version, true) : notFound()
 }
 
 /* THE FILES OF CARDS, on the side of the API. */

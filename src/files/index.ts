@@ -88,6 +88,19 @@ const extensionShape = z.string().regex(/^[^.]+$/u)
 /* A download link, or that of a preview. */
 const link = z.url().regex(/^https?:/iu)
 
+const byte = z.int().nonnegative()
+const pieceShape = z.union([
+  z
+    .strictObject({ from: byte, to: byte.optional() })
+    .refine(({ from, to }) => to === undefined || to >= from, { path: ['to'] }),
+  z.strictObject({ last: bytes }),
+])
+/** Both ends included, counted from 0; without `to` to the end of the file, which a `to` beyond it means too. Or the `last` so
+ *  many bytes. */
+export type Piece = z.input<typeof pieceShape>
+const headerOf = (piece: z.output<typeof pieceShape>): string =>
+  'last' in piece ? `bytes=-${piece.last}` : `bytes=${piece.from}-${piece.to ?? ''}`
+
 /* A nought or an empty text would be left out by amo, and everything found. */
 const filterShape = z.strictObject({
   uuid: z.array(uuidShape).readonly().optional(),
@@ -160,8 +173,15 @@ export interface Files {
    * preview). No key goes with it: **the link itself opens the file** to whoever has it, as long as the file is kept. amo
    * answers it with the bytes in the first minute and later with 301 to a storage address that lives 48 hours, and lives
    * on for them after the file is deleted.
+   *
+   * With `range` only that piece of it, which a player asks for: a 206 whose `content-range` names the piece and the size of
+   * the whole. A piece that begins beyond the end is `invalid`, `out_of_file`. **Another version may become the main one
+   * between two pieces**: take the pieces of one version from its own link (`_links.download_version.href`).
    */
-  download: (file: string | { _links: { download: { href: string } } }) => Promise<Response | null>
+  download: (
+    file: string | { _links: { download: { href: string } } },
+    options?: { range?: Piece },
+  ) => Promise<Response | null>
   /** The files of one card. */
   of: (entity: FilesOf, id: number) => CardFiles
   /** The cards a file is tied to. */
@@ -458,22 +478,31 @@ export function createFiles(
       })
       return restored.flat()
     },
-    async download(file) {
+    async download(file, { range } = {}) {
       const url = checked(DOWNLOAD, link, typeof file === 'string' ? file : file._links.download.href)
+      /* A text amo would compress, and give the whole of it. */
+      const headers = range && {
+        range: headerOf(checked(DOWNLOAD, pieceShape, range)),
+        'accept-encoding': 'identity',
+      }
       let answer
       try {
-        answer = await amo.transport.with({ budget }).send(DOWNLOAD, { url, isStream: true })
+        answer = await amo.transport.with({ budget }).send(DOWNLOAD, { url, headers, isStream: true })
       } catch (error) {
         if (isAmoError(error, 'not_found')) return null
         throw error
       }
       const given = readBody(response, DOWNLOAD, answer)
+      const insteadOf = async (path: string, code: string): Promise<AmoError> => {
+        await given.body?.cancel()
+        return new AmoError('unavailable', { operation: DOWNLOAD, status: answer.status, faults: [{ path, code }] })
+      }
       /* Every link of amo says that what it gives is a file to keep; a page put in its place does not. */
       if (!given.headers.get('content-disposition')?.startsWith('attachment')) {
-        await given.body?.cancel()
-        const faults = [{ path: 'content-disposition', code: 'not_a_file' }]
-        throw new AmoError('unavailable', { operation: DOWNLOAD, status: answer.status, faults })
+        throw await insteadOf('content-disposition', 'not_a_file')
       }
+      /* The whole file would pass for its piece. */
+      if (range && given.status !== 206) throw await insteadOf('range', 'range_ignored')
       return given
     },
     of: (entity, id) => cardFiles(amo.transport, entity, id),

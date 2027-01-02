@@ -44,4 +44,7 @@ export interface Ctx {
   renamed: boolean
   /** `If-Modified-Since` in seconds, which only the lists of the old API obey. */
   modifiedSince?: number
+  /** The header `range` as it came, and whether a compressed answer is taken: of a download. */
+  range?: string
+  takesGzip?: boolean
 }

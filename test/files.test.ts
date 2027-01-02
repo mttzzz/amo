@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { Readable } from 'node:stream'
 
-import { createFiles, type DriveFile, fileValue, type Files } from '../src/files/index.ts'
+import { createFiles, type DriveFile, fileValue, type Files, type Piece } from '../src/files/index.ts'
 import type { AmoFetch, AmoOptions } from '../src/index.ts'
 import { startAmo, type StartOptions, type TrapName, type TrapOn } from '../src/test/index.ts'
 import { clientOf, refusalOf } from './support.ts'
@@ -825,6 +825,69 @@ describe('the address of Drive', () => {
     await files.quota()
     /* The account itself, once. */
     expect(turns).toBe(1)
+  })
+})
+
+describe('a piece of a file', () => {
+  const LATER = 100
+  /* The link gives the bytes itself in the first minute, later the storage behind it does. */
+  test.each([
+    [0, 'film.mp4', 'video/mp4'],
+    [LATER, 'film.mp4', 'video/mp4'],
+    [0, 'list.txt', 'text/plain'],
+  ])('comes alone, with its place in the whole (%d s after the upload, %s)', async (age, file_name, content_type) => {
+    let now = 1_800_000_000
+    const { server, files } = await start({ now: () => now })
+    const file = await files.upload(TEN, { file_name, content_type })
+    now += age
+    const piece = async (range: Piece) => {
+      const response = await files.download(file, { range })
+      return [response?.status, response?.headers.get('content-range'), await text(response)]
+    }
+    expect(await piece({ from: 2, to: 4 })).toEqual([206, 'bytes 2-4/10', '234'])
+    expect(await piece({ from: 0, to: 0 })).toEqual([206, 'bytes 0-0/10', '0'])
+    expect(await piece({ from: 7 })).toEqual([206, 'bytes 7-9/10', '789'])
+    expect(await piece({ from: 7, to: 99 })).toEqual([206, 'bytes 7-9/10', '789'])
+    expect(await piece({ last: 3 })).toEqual([206, 'bytes 7-9/10', '789'])
+    expect(await piece({ last: 99 })).toEqual([206, 'bytes 0-9/10', '0123456789'])
+    expect(server.requests.at(-1)?.path.startsWith('/storage/')).toBe(age === LATER)
+    /* Asked once: no repeat brings bytes the file does not have. */
+    server.requests.length = 0
+    const beyond = await refusalOf(files.download(file, { range: { from: 10 } }))
+    expect([beyond.kind, beyond.status, beyond.faults]).toEqual([
+      'invalid',
+      416,
+      [{ path: 'range', code: 'out_of_file' }],
+    ])
+    expect(server.requests).toHaveLength(age === LATER ? 2 : 1)
+    expect(await text(await files.download(file))).toBe('0123456789')
+    await files.remove(file.uuid)
+    expect(await files.download(file, { range: { from: 2 } })).toBeNull()
+  })
+
+  test('the whole file is not handed over as a piece, and is not read', async () => {
+    let isCancelled = false
+    const deaf: Way = (fetch) => async (url, init) => {
+      const response = await fetch(url, { ...init, headers: { ...(init.headers as object), range: '' } })
+      if (!url.includes('/download/')) return response
+      const body = new ReadableStream({ pull: (to) => to.enqueue(FOUR), cancel: () => void (isCancelled = true) })
+      return new Response(body, response)
+    }
+    const { files } = await start({}, {}, deaf)
+    const file = await files.upload(TEN, { file_name: 'film.mp4' })
+    expect(await faultOf(files.download(file, { range: { from: 2 } }))).toBe('unavailable range_ignored')
+    expect(isCancelled).toBeTrue()
+  })
+
+  test('a piece that is none is refused before anything is asked', async () => {
+    const { server, files } = await start(SHELF)
+    const offer = (await files.get(OFFER))!
+    server.requests.length = 0
+    const wrong = [{ from: 5, to: 4 }, { from: -1 }, { from: 1.5 }, { last: 0 }, { to: 3 }, {}, { from: 1, last: 2 }]
+    for (const range of wrong) {
+      expect((await refusalOf(files.download(offer, { range: range as Piece }))).kind).toBe('invalid')
+    }
+    expect(server.requests).toEqual([])
   })
 })
 

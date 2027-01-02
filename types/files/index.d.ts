@@ -10,6 +10,16 @@ import type { FileSource, SessionInput, UploadOptions, UploadSession } from './u
 export type { CardFile, CardFiles, FilesOf, LinkedCard } from './cards.js'
 export type { DriveFile, DriveVersion, Space } from './shapes.js'
 export type { FileSource, SessionInput, UploadOptions, UploadSession } from './upload.js'
+/** Both ends included, counted from 0; without `to` to the end of the file, which a `to` beyond it means too. Or the `last` so
+ *  many bytes. */
+export type Piece =
+  | {
+      from: number
+      to?: number | undefined
+    }
+  | {
+      last: number
+    }
 export type FileFilter = {
   uuid?: readonly string[] | undefined
   /** The whole name with the extension, case and all. */
@@ -103,6 +113,10 @@ export interface Files {
    * preview). No key goes with it: **the link itself opens the file** to whoever has it, as long as the file is kept. amo
    * answers it with the bytes in the first minute and later with 301 to a storage address that lives 48 hours, and lives
    * on for them after the file is deleted.
+   *
+   * With `range` only that piece of it, which a player asks for: a 206 whose `content-range` names the piece and the size of
+   * the whole. A piece that begins beyond the end is `invalid`, `out_of_file`. **Another version may become the main one
+   * between two pieces**: take the pieces of one version from its own link (`_links.download_version.href`).
    */
   download: (
     file:
@@ -114,6 +128,9 @@ export interface Files {
             }
           }
         },
+    options?: {
+      range?: Piece
+    },
   ) => Promise<Response | null>
   /** The files of one card. */
   of: (entity: FilesOf, id: number) => CardFiles

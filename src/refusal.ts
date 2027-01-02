@@ -160,6 +160,8 @@ function kindOf(refused: readonly Fault[]): AmoErrorKind {
 export function readRefusal(status: number, text: string): Refusal {
   /* Drive says 402 of its quota too: that one passes when files are deleted, not when a bill is paid. */
   if (status === 402) return { kind: text.includes('Upload limit exceeded') ? 'over_plan' : 'not_paid', faults: [] }
+  /* A piece of a file that begins beyond its end: a page of HTML, or the XML of a storage. */
+  if (status === 416) return { kind: 'invalid', faults: [{ path: 'range', code: 'out_of_file' }] }
   let body: z.infer<typeof problem> | undefined
   try {
     body = problem.safeParse(JSON.parse(text)).data
