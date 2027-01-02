@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.3.0 (02.01.2027)
 
 Роботу: можно.
+
+What is written to amo is what 1.2.0 writes, byte for byte.
 
 - **New: a piece of a file**, `files.download(file, { range: { from, to } })` or `{ last }`: a player asks a film in pieces. The test server gives them as amo does, from the link and from the storage behind it.
 
